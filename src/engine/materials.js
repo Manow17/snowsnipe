@@ -2,7 +2,6 @@
 
 import * as THREE from 'three';
 import { makeRng, smoothstep } from '../shared/noise.js';
-import { PALETTE } from '../palette.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.52, 0.42, -0.62).normalize();
 export const WIND = { value: 0 };
@@ -25,7 +24,7 @@ export function installFog() {
 }
 
 // RGBA value noise that tiles, one independent field per channel.
-export function makeNoiseTexture(size = 256) {
+function makeNoiseTexture(size = 256) {
   const data = new Uint8Array(size * size * 4);
   for (let ch = 0; ch < 4; ch++) {
     const rng = makeRng(900 + ch);
@@ -56,12 +55,12 @@ export function makeNoiseTexture(size = 256) {
 let shared = null;
 export const noiseTexture = () => (shared ??= makeNoiseTexture());
 
-export function lowPoly(options = {}) {
+function lowPoly(options = {}) {
   return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0, ...options });
 }
 
 // Props get painterly value variation and snow that settles on anything facing up.
-export function propMaterial({ snow = 0.62, strata = 0 } = {}) {
+export function propMaterial({ snow = 0.6 } = {}) {
   const mat = lowPoly({ roughness: 0.92 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.noiseTex = { value: noiseTexture() };
@@ -79,7 +78,6 @@ export function propMaterial({ snow = 0.62, strata = 0 } = {}) {
         vec3 blend = abs(vPropN); blend /= blend.x + blend.y + blend.z;
         vec4 grain = texture2D(noiseTex, vProp.zy * 0.33) * blend.x + texture2D(noiseTex, vProp.xz * 0.33) * blend.y + texture2D(noiseTex, vProp.xy * 0.33) * blend.z;
         diffuseColor.rgb *= 0.8 + 0.42 * grain.r;
-        diffuseColor.rgb *= 1.0 - ${strata.toFixed(2)} * smoothstep(0.52, 0.6, fract(vProp.y * 2.4 + grain.g * 1.3)) * 0.35;
         float settle = smoothstep(${(1 - snow).toFixed(2)}, ${(1 - snow + 0.16).toFixed(2)}, vPropN.y + (grain.b - 0.5) * 0.5);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.905, 0.955), settle);`);
   };
@@ -87,4 +85,3 @@ export function propMaterial({ snow = 0.62, strata = 0 } = {}) {
 }
 
 export const color = (hex) => new THREE.Color(hex);
-export const snowColor = () => color(PALETTE.snow);

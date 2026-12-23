@@ -1,7 +1,8 @@
 // A link is one end of a two-way conversation. Whoever holds it sets onmessage and onclose,
 // and calls send(msg) and close(). It hides whether the other end is this tab or a friend's PC.
 
-const BEAT = 1500, SILENCE = 7000;
+// Milliseconds. Patient, because a slow PC can freeze for a while when a match starts.
+const BEAT = 1500, SILENCE = 20000;
 
 // Two ends inside this tab, used by the host to play in their own room.
 export function localPair() {
@@ -25,13 +26,17 @@ export function localPair() {
 
 // Wraps a PeerJS data connection. A small heartbeat notices friends whose PC just vanished.
 export function peerLink(conn) {
-  let open = true, heard = Date.now();
+  let open = true, heard = Date.now(), lastBeat = heard;
   const link = {
     send: (msg) => { if (open && conn.open) conn.send(msg); },
     close: () => finish(false),
   };
   const beat = setInterval(() => {
-    if (Date.now() - heard > SILENCE) finish(true);
+    const now = Date.now();
+    // If this browser itself froze, the silence was ours: their messages are still waiting to be read.
+    if (now - lastBeat > BEAT * 3) heard = now;
+    lastBeat = now;
+    if (now - heard > SILENCE) finish(true);
     else link.send({ t: 'beat' });
   }, BEAT);
   function finish(tell) {

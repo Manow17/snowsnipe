@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { DEFAULT_LOOKS, MATCH, TIMING } from '../src/shared/config.js';
-import { World } from '../src/shared/world.js';
+import { COOP, DEFAULT_LOOKS, MATCH, TIMING } from '../src/shared/config.js';
+import { worldOf } from '../src/shared/maps.js';
 import { Room } from '../src/match/room.js';
 
-const world = new World();
 
 function setup({ names = ['Ann', 'Bo'] } = {}) {
   mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1e6 });
-  const room = new Room(world);
+  const room = new Room();
   const players = names.map((name, i) => {
     const p = { id: i + 1, name, look: DEFAULT_LOOKS[0], inbox: [] };
     p.send = (m) => p.inbox.push(structuredClone(m));
@@ -18,11 +17,11 @@ function setup({ names = ['Ann', 'Bo'] } = {}) {
   });
   const wait = (s) => { for (let i = 0; i < s * 20; i++) mock.timers.tick(50); };
   let shots = 0;
-  const shoot = (who, part, bone) => {
+  const shoot = (who, part, bone, target = players.find((p) => p !== who)) => {
     const shot = ++shots;
     wait(TIMING.bolt);
     room.handle(who, { t: 'fire', o: [0, 1, 0], d: [0, 0, 1], shot });
-    room.handle(who, { t: 'hit', shot, part, bone, p: [0, 0, 0], n: [0, 0, 1], dir: [0, 0, 1] });
+    room.handle(who, { t: 'hit', shot, target: target.id, part, bone, p: [0, 0, 0], n: [0, 0, 1], dir: [0, 0, 1] });
   };
   return { room, players, wait, shoot, stop: () => { players.forEach((p) => room.remove(p)); mock.timers.reset(); } };
 }
@@ -81,7 +80,7 @@ test('bandaging heals once finished, and stops when you are hit', () => {
 test('hits that never had a shot, or shots faster than the bolt, are ignored', () => {
   const game = setup(), { room, players: [a, b] } = game;
   begin(game);
-  const hit = { t: 'hit', part: 'head', bone: 'head', p: [0, 0, 0], n: [0, 0, 1], dir: [0, 0, 1] };
+  const hit = { t: 'hit', target: b.id, part: 'head', bone: 'head', p: [0, 0, 0], n: [0, 0, 1], dir: [0, 0, 1] };
   room.handle(a, { ...hit, shot: 9 });
   room.handle(a, { t: 'fire', o: [0, 1, 0], d: [0, 0, 1], shot: 1 });
   room.handle(a, { t: 'fire', o: [0, 1, 0], d: [0, 0, 1], shot: 2 });
@@ -119,17 +118,19 @@ test('the bot hunts down a player who stands still', () => {
     room.handle(a, { t: 's', s: [x, y, z, yaw, 0, 0, 0, 0, 0, 0] });
     wait(0.5);
   }
-  assert.ok(a.last('s'), 'bot reports where it is');
+  assert.ok(a.last('bots'), 'bot reports where it is');
   assert.ok(a.last('fire') || room.phase === 'result', 'bot shoots or time runs out');
   game.stop();
 });
 
-test('spawns are far apart and out of sight of each other', () => {
-  for (let i = 0; i < 40; i++) {
-    const [p, q] = world.pickSpawns([]).map((n) => world.hideouts[n]);
-    assert.ok(Math.hypot(p.x - q.x, p.z - q.z) > 40);
-    const eye = (s) => [s.x, world.height(s.x, s.z) + 1.6, s.z];
-    assert.equal(world.canSee(eye(p), eye(q)), false);
+test('spawns are far apart and out of sight of each other on both maps', () => {
+  for (const world of [worldOf('forest'), worldOf('battlefield')]) {
+    for (let i = 0; i < 25; i++) {
+      const [p, q] = world.pickSpawns([]).map((n) => world.hideouts[n]);
+      assert.ok(Math.hypot(p.x - q.x, p.z - q.z) > 75);
+      const eye = (s) => [s.x, world.height(s.x, s.z) + 1.6, s.z];
+      assert.equal(world.canSee(eye(p), eye(q)), false);
+    }
   }
 });
 

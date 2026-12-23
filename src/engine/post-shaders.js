@@ -53,7 +53,8 @@ void main() {
   col = mix(col, texture2D(blurred, vUv).rgb, outside);
   glow *= 1.0 - 0.7 * scope;
   col = mix(col, glow, 0.055) + max(glow - 1.0, 0.0) * 0.2;
-  col *= 1.0 - outside * (0.38 + 0.45 * smoothstep(0.0, 0.5, away));
+  col = mix(col, vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.9, 1.0, 1.12), outside);
+  col *= 1.0 - outside * (0.6 + 0.34 * smoothstep(0.0, 0.4, away));
 
   // Tone + grade: cool lifted shadows, warm highlights, a touch of extra colour.
   col = neutral(col * 1.1);
@@ -73,9 +74,9 @@ void main() {
   float dark = smoothstep(1.0 - 0.78 * dying * pulse, 1.18, edge + 0.32 * dying);
   col *= 1.0 - dark * min(1.0, dying * 1.25);
 
-  // Closed left eye: a soft dark lid folds over the left of your view.
+  // Closed left eye: plain darkness folds over the left of your view.
   float lid = smoothstep(-0.02, -0.62, p.x + 0.16 * p.y * p.y - mix(-1.25, 0.1, eyelid) * 0.62);
-  col = mix(col, vec3(0.045, 0.018, 0.014), lid * eyelid * 0.97);
+  col = mix(col, vec3(0.006, 0.008, 0.012), lid * eyelid);
 
   col *= 1.0 - black;
   col = toSRGB(clamp(col, 0.0, 1.0)) + (hash(gl_FragCoord.xy) - 0.5) / 255.0;

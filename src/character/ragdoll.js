@@ -2,7 +2,7 @@
 // tumbling over the real terrain and round the trees. The dropped rifle gets the same treatment.
 
 import * as THREE from 'three';
-import { v3 } from './mesh-kit.js';
+import { v3 } from '../engine/mesh-kit.js';
 import { REST_FRAME, curlFingers, orient, setWorldQuat } from './skeleton.js';
 
 const STEP = 1 / 120;
@@ -62,7 +62,7 @@ export class Ragdoll {
 
     root.position.set(0, 0, 0);
     root.quaternion.identity();
-    avatar.cloth.visible = false;
+    avatar.bandage.hide();
     avatar.rig.setLids(0.25, 0.85);
     avatar.rig.look(0.6, 0.5);
   }

@@ -1,60 +1,80 @@
-// Assembles the forest scene and keeps sun, fog, trees and weather following the camera.
+// A playable map on screen: ground, sky, trees, props, weather and everything bullets leave behind.
+// Each map is built once, the first time somebody picks it.
 
 import * as THREE from 'three';
-import { World } from '../shared/world.js';
-import { SUN_DIR, WIND } from '../engine/materials.js';
-import { PALETTE } from '../palette.js';
+import { foliageMaterial, foliageShadow } from '../engine/foliage.js';
+import { SUN_DIR, WIND, propMaterial } from '../engine/materials.js';
+import { Bullets } from '../fx/bullets.js';
+import { Marks } from '../fx/marks.js';
+import { Particles } from '../fx/particles.js';
+import { worldOf } from '../shared/maps.js';
+import { Fire, Smoke } from './fire.js';
+import { Daylight } from './light.js';
+import { MOODS } from './moods.js';
+import { Plants } from './plants.js';
+import { Props } from './props.js';
 import { Sky } from './sky.js';
 import { Terrain } from './terrain.js';
-import { TreeField } from './trees.js';
-import { Props } from './props.js';
+import { Trees } from './trees.js';
 import { Weather } from './weather.js';
 
-const SHADOW_HALF = 40;
+const SHADOW_HALF = 40, SHADOW_MAP = 3072;
 
-export function addLights(scene) {
-  scene.add(new THREE.HemisphereLight('#b4c4dc', '#c9d3e0', 1.45));
-  const sun = new THREE.DirectionalLight(PALETTE.sun, 3.1);
-  scene.add(sun, sun.target);
-  return sun;
+const levels = new Map();
+export function levelOf(name) {
+  if (!levels.has(name)) levels.set(name, new Level(name));
+  return levels.get(name);
 }
 
-export class Forest {
-  constructor() {
-    this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(new THREE.Color(0.545, 0.605, 0.675), 0.0074);
-    this.data = new World();
+class Level {
+  constructor(name) {
+    const mood = this.mood = MOODS[name], world = this.world = worldOf(name), scene = this.scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(new THREE.Color(...mood.fog), mood.thick);
+    const light = new Daylight(scene);
+    light.set(mood);
+    this.sun = light.sun;
+    const { shadow } = this.sun;
+    shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+    Object.assign(shadow.camera, { left: -SHADOW_HALF, right: SHADOW_HALF, top: SHADOW_HALF, bottom: -SHADOW_HALF, near: 1, far: 190 });
+    Object.assign(shadow, { bias: -0.0004, normalBias: 0.05, radius: 2.2 });
 
-    this.sun = addLights(this.scene);
-    this.sun.castShadow = true;
-    const s = this.sun.shadow;
-    s.mapSize.set(3072, 3072);
-    Object.assign(s.camera, { left: -SHADOW_HALF, right: SHADOW_HALF, top: SHADOW_HALF, bottom: -SHADOW_HALF, near: 1, far: 190 });
-    s.bias = -0.0004;
-    s.normalBias = 0.05;
-    s.radius = 2.2;
+    const leaves = foliageMaterial({ frost: mood.frost }), wood = propMaterial({ snow: mood.settle });
+    this.sky = new Sky(scene, mood);
+    this.terrain = new Terrain(scene, world, mood);
+    this.props = new Props(scene, world, wood);
+    this.scatter = [this.props, new Trees(scene, world, { leaves, leafShadow: foliageShadow(), wood }), new Plants(scene, world, leaves)];
+    this.weather = new Weather(scene, world, mood);
+    this.fires = world.fires.filter((f) => f.size).map((f) => new Fire(scene, f));
+    this.smoke = new Smoke(scene, world.fires.filter((f) => f.smoke), mood.cloudDark);
 
-    this.sky = new Sky(this.scene);
-    this.terrain = new Terrain(this.scene, this.data);
-    this.trees = new TreeField(this.scene, this.data);
-    this.props = new Props(this.scene, this.data);
-    this.weather = new Weather(this.scene, this.data);
+    this.particles = new Particles(scene, world);
+    this.marks = new Marks(scene, world);
+    this.bullets = new Bullets(scene, world);
     this.anchor = new THREE.Vector3();
   }
 
   update(dt) {
     WIND.value += dt;
     this.sky.update(dt);
-    this.props.update();
+    this.particles.update(dt);
+    for (const f of this.fires) f.update();
+    this.smoke.update();
   }
 
-  // Centres the sun's shadow map on what this camera is looking at.
-  focus(camera, distance) {
-    const step = ((SHADOW_HALF * 2) / 3072) * 8;
+  clear() {
+    this.marks.clear();
+    this.bullets.clear();
+  }
+
+  // Gets the scene ready for one camera: shadows around what it looks at, and only what it can see.
+  // zoom > 1 keeps detail further out, for the scope.
+  prepare(camera, { distance, zoom = 1, focus = this.anchor }) {
+    const step = ((SHADOW_HALF * 2) / SHADOW_MAP) * 8;
+    camera.updateMatrixWorld();
     camera.getWorldDirection(this.anchor).multiplyScalar(distance).add(camera.position);
     // Snap to whole texels so shadow edges never crawl.
-    const x = Math.round(this.anchor.x / step) * step, z = Math.round(this.anchor.z / step) * step;
-    this.sun.target.position.set(x, 0, z);
+    this.sun.target.position.set(Math.round(this.anchor.x / step) * step, 0, Math.round(this.anchor.z / step) * step);
     this.sun.position.copy(SUN_DIR).multiplyScalar(95).add(this.sun.target.position);
+    for (const s of this.scatter) s.update(camera, zoom, focus);
   }
 }

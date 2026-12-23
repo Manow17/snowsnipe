@@ -1,7 +1,7 @@
 {
   "name": "snowsnipe",
-  "version": "1.0.0",
-  "description": "Stylized 1v1 sniper duel in a snowy spruce forest",
+  "version": "2.0.0",
+  "description": "Stylized sniper game for two: a duel in the snow, or a hunt behind enemy lines",
   "private": true,
   "type": "module",
   "scripts": {

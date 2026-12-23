@@ -22,16 +22,10 @@ export function scopeMaterial(texture) {
         c.b = mix(c.b, texture2D(image, uv - vUv * 0.004).b, rim);
         c *= mix(vec3(1.0), vec3(0.82, 0.95, 1.08), rim);
 
-        vec2 a = abs(vUv);
-        float hair = max(line(vUv.x, 0.0022) * step(0.028, a.y), line(vUv.y, 0.0022) * step(0.028, a.x));
-        float post = max(line(vUv.x, 0.0115) * step(0.56, a.y) * step(vUv.y, 0.0), line(vUv.y, 0.0115) * step(0.56, a.x));
-        float ticks = 0.0;
-        for (int i = 1; i <= 4; i++) {
-          float at = float(i) * 0.115;
-          ticks = max(ticks, line(a.x - at, 0.0025) * step(a.y, 0.016));
-          ticks = max(ticks, line(a.y - at, 0.0025) * step(a.x, i % 2 == 0 ? 0.026 : 0.016));
-        }
-        c = mix(c, vec3(0.012, 0.016, 0.024), max(max(hair, post), ticks) * 0.94);
+        // The whole reticle is one small circle with a dot, light-edged so it reads on snow and bark.
+        float ring = abs(r - 0.05);
+        c = mix(c, vec3(0.85, 0.9, 0.95), (1.0 - smoothstep(0.0045, 0.0085, ring)) * 0.45);
+        c = mix(c, vec3(0.012, 0.016, 0.024), line(ring, 0.003) * 0.95);
         c = mix(c, vec3(2.4, 0.16, 0.1), 1.0 - smoothstep(0.0055, 0.0085, r));
 
         c *= 1.0 - smoothstep(0.86, 0.985, r);

@@ -5,16 +5,20 @@ import * as THREE from 'three';
 import { STANCE, TIMING } from '../shared/config.js';
 import { clamp, damp, lerp } from '../shared/noise.js';
 import { SUN_DIR } from '../engine/materials.js';
-import { addLights } from '../world/index.js';
-import { BAG_HINGE, bagBody, bagFlap } from '../character/body.js';
-import { clothRoll } from '../character/avatar.js';
-import { MeshKit, v3 } from '../character/mesh-kit.js';
-import { Rig, makeWrap } from '../character/rig.js';
+import { Daylight } from '../world/light.js';
+import { Bandage, STEPS, bagWork } from '../character/bandaging.js';
+import { armPose, meltArms } from '../character/hands.js';
+import { v3 } from '../engine/mesh-kit.js';
+import { model } from '../engine/models.js';
+import { Rig } from '../character/rig.js';
+import { makeWrap } from '../character/wounds.js';
 import { ANKLE, LIMB, REST_FRAME, curlFingers, orient, setWorldQuat, solveLimb } from '../character/skeleton.js';
 import { GUN, Sniper, ramp } from '../weapon/sniper.js';
 import { LENS_RADIUS, scopeMaterial } from '../weapon/scope.js';
 
 const RELIEF = 0.15;
+// In your hands the bag is bigger, faces you and opens all the way. The hand comes in from its own side.
+const bagInHand = (sx) => ({ from: v3(-0.75, 0.1, -sx * 0.6), into: v3(0, -1, -sx * 0.6), open: 3.35 });
 const FOV = 64, FOV_SCOPED = 44, FOV_BANDAGE = 72;
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = v3(0, 0, 0), _w = v3(0, 0, 0);
 const quat = (x, y, z) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
@@ -36,8 +40,8 @@ export class Viewmodel {
   constructor(look, scopeTexture) {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.008, 12);
-    this.sun = addLights(this.scene);
-    this.sun.castShadow = true;
+    this.light = new Daylight(this.scene);
+    this.sun = this.light.sun;
     this.sun.shadow.mapSize.set(1024, 1024);
     Object.assign(this.sun.shadow.camera, { left: -0.75, right: 0.75, top: 0.75, bottom: -0.75, near: 0.1, far: 6 });
     this.sun.shadow.bias = -0.0008;
@@ -59,8 +63,8 @@ export class Viewmodel {
     this.rig.bones.neck.scale.setScalar(0.001);
 
     this.bag = buildBag();
-    this.cloth = clothRoll();
-    this.scene.add(this.bag.group, this.cloth);
+    this.bandage = new Bandage();
+    this.scene.add(this.bag.group, this.bandage.object);
 
     this.k = { scope: 0, sprint: 0, prone: 0, crouch: 0, bandage: 0, move: 0, air: 0, glance: 0, bent: 0 };
     this.lagX = new Spring(); this.lagY = new Spring(); this.lagRoll = new Spring();
@@ -126,7 +130,8 @@ export class Viewmodel {
     const loose = v.armHurt ? 1 : 0;
     const tremble = loose * (Math.sin(time * 23) * 0.35 + Math.sin(time * 31.7) * 0.25);
     const breath = Math.sin(time * (v.exhausted ? 6.2 : 1.6)) * (v.exhausted ? 0.007 : 0.0022);
-    const bobX = Math.sin(v.phase) * k.move, bobY = -Math.abs(Math.cos(v.phase)) * k.move;
+    const stride = k.move * (1 - k.sprint * 0.8);
+    const bobX = Math.sin(v.phase) * stride, bobY = -Math.abs(Math.cos(v.phase)) * stride;
     const calm = 1 - k.scope * 0.9;
 
     const pos = v3(0.118, -0.2, -0.33), rot = quat(0.02, 0.05, 0);
@@ -139,8 +144,8 @@ export class Viewmodel {
 
     // Sideways across the stomach while sprinting, swinging with every stride.
     const swing = Math.sin(v.phase);
-    pos.lerp(_v.set(0.12 + swing * 0.022, -0.31 + Math.abs(Math.cos(v.phase)) * 0.02, -0.36), k.sprint);
-    rot.slerp(quat(0.36 + swing * 0.04, 1.12 + swing * 0.07, 0.1), k.sprint);
+    pos.lerp(_v.set(0.12 + swing * 0.007, -0.31 + Math.abs(Math.cos(v.phase)) * 0.006, -0.36), k.sprint);
+    rot.slerp(quat(0.36 + swing * 0.012, 1.12 + swing * 0.02, 0.1), k.sprint);
 
     // Out of the way for the bandage.
     pos.lerp(_v.set(0.3, -0.62, -0.1), k.bandage);
@@ -166,37 +171,29 @@ export class Viewmodel {
     if (v.bandage) this.job = v.bandage;
     const bone = this.job.bone;
     const legs = /thigh|shin|foot/.test(bone), torso = /chest|spine|hips/.test(bone);
-    k.glance = lerp(k.glance, v.bandage ? (legs ? 1.2 : torso ? 1.25 : 0.1) : 0, 0.12);
-    k.bent = lerp(k.bent, v.bandage ? (torso ? 0.02 : legs ? 0.13 : 0) : 0, 0.12);
-    this.body.rotation.x = k.glance;
+    const t = v.bandage?.t ?? 1, looking = ramp(t, 0.43, 0.54) * (1 - ramp(t, 0.95, 1)) * k.bandage;
+    k.glance = looking * (legs ? 1.2 : torso ? 1.25 : bone.startsWith('upper') ? 0.85 : 0);
+    k.bent = looking * (torso ? 0.02 : legs ? 0.2 : 0);
+    this.body.rotation.set(k.glance, bone.startsWith('upper') ? (bone.endsWith('R') ? 0.7 : -0.7) * looking : 0, 0);
     rig.root.position.set(0, -1.6 - Math.abs(k.bent), lerp(-0.02, 0.1, clamp(k.glance * 2)) + k.bent);
     b.chest.rotation.set(0, lerp(-0.42, 0, k.bandage), 0);
     rig.meshes.body.visible = k.glance > 0.3;
+    // Nothing of yourself may blur into view around the glass.
+    rig.meshes.arms.visible = k.scope < 0.7;
     rig.root.updateMatrixWorld(true);
     this.body.updateMatrixWorld(true);
 
-    this.#hold('R', working);
-    this.#hold('L', 0);
-    if (k.bandage > 0.02) this.#bandage(this.job, v.bandage?.t ?? 1, legs, torso);
-    else {
-      this.bag.group.visible = this.cloth.visible = false;
+    gun.holdWith(b, 'R', v3(0.75, -1, 0.35), { work: working });
+    gun.holdWith(b, 'L', v3(-0.75, -1, 0.1));
+    if (k.bandage > 0.002) {
+      const holding = armPose(b);
+      this.#bandage(this.job, t, legs, torso);
+      meltArms(b, holding, k.bandage);
+    } else {
+      this.bag.group.visible = false;
+      this.bandage.hide();
       if (this.wrap) this.#dropWrap();
     }
-  }
-
-  #hold(side, work) {
-    const b = this.rig.bones, grip = side === 'R' ? GUN.gripR : GUN.gripL, gun = this.gun.root;
-    const wrist = _v.copy(grip.at).clone(), fingers = grip.fingers.clone(), palm = grip.palm.clone();
-    if (work > 0) {
-      const knob = this.gun.knob(v3(0, 0, 0));
-      wrist.lerp(knob.add(_w.set(0.035, -0.052, 0.07)), work);
-      fingers.lerp(_w.set(-0.35, 0.62, -0.7), work);
-      palm.lerp(_w.set(-0.75, -0.6, -0.25), work);
-    }
-    this.#place(side, wrist.applyMatrix4(gun.matrixWorld), fingers.applyQuaternion(gun.quaternion), palm.applyQuaternion(gun.quaternion),
-      side === 'R' ? v3(0.75, -1, 0.35) : v3(-0.75, -1, 0.1));
-    if (side === 'R') curlFingers(b, 'R', lerp(0.78, 0.5, work), 0.55, lerp(0.42, 0.5, work));
-    else curlFingers(b, 'L', 0.52, 0.3);
   }
 
   #place(side, at, fingers, palm, pole, curl) {
@@ -206,68 +203,76 @@ export class Viewmodel {
     if (curl !== undefined) curlFingers(b, side, curl);
   }
 
-  // Bag swings up, flap opens, hand digs in, cloth comes out and goes round and round the wound.
+  // One hand holds the bag up, the other opens it, digs out the cloth and winds it round the wound.
   #bandage(job, t, legs, torso) {
-    const { k, bag, cloth, rig } = this, b = rig.bones, { bone } = job;
+    const { k, bag, bandage, rig } = this, b = rig.bones, { bone } = job;
     const side = bone.endsWith('R') ? 'R' : 'L';
     const arm = !legs && !torso;
     const worker = arm && side === 'R' ? 'L' : 'R', helper = worker === 'R' ? 'L' : 'R';
     const sx = helper === 'L' ? -1 : 1;
-    const show = ramp(t, 0.02, 0.13) * (1 - ramp(t, 0.4, 0.52)) * k.bandage;
-    const flap = ramp(t, 0.12, 0.21) * (1 - ramp(t, 0.36, 0.43));
+    const work = bagWork(t, bagInHand(sx));
 
+    const show = ramp(t, 0, 0.08) * (1 - ramp(t, 0.45, 0.54)) * k.bandage;
     bag.group.visible = show > 0.01;
-    bag.group.position.set(-sx * 0.06, lerp(-0.62, -0.17, show), -0.42);
-    bag.group.rotation.set(0.42 + Math.sin(t * 60) * 0.012 * show, -Math.PI / 2, 0, 'YXZ');
-    bag.flap.rotation.z = flap * 2.25;
+    // Tips toward you once it is open, so you can see what you are doing in there.
+    const tip = ramp(t, STEPS.lift[1] - 0.03, STEPS.over[1]);
+    bag.group.position.set(sx * 0.07, lerp(-0.62, lerp(-0.03, -0.09, tip), show), lerp(-0.45, -0.42, tip));
+    bag.group.quaternion.setFromAxisAngle(_v.set(0, 1, 0), -Math.PI / 2).multiply(_q.setFromAxisAngle(_v.set(0, 0, 1), -lerp(0.12, 0.85, tip)));
+    bag.group.updateMatrixWorld(true);
+    bag.flap.rotation.z = work.flap;
 
-    // The hurt limb is held up where you can see it.
-    const present = ramp(t, 0.34, 0.5) * (1 - ramp(t, 0.93, 1)) * k.bandage;
-    let wound;
-    if (legs) {
-      const x = side === 'L' ? 0.1 : -0.1;
-      const knee = ramp(t, 0.3, 0.48) * (1 - ramp(t, 0.92, 1));
-      const foot = v3(x, 0.52 * knee + ANKLE, 0.44 * knee).applyMatrix4(rig.root.matrixWorld);
-      solveLimb(b[`thigh${side}`], b[`shin${side}`], LIMB.thigh, LIMB.shin, REST_FRAME.leg, foot, v3(0, 1, -0.6));
-      wound = (/thigh/.test(bone) ? v3(0, -0.2, 0) : v3(0, -0.11, 0)).applyMatrix4(b[bone].matrixWorld);
-      this.#place(helper, wound.clone().add(v3(sx * 0.17, 0.06, 0.06)), v3(-sx * 0.8, -0.35, -0.35), v3(0.1, -1, -0.2), v3(sx, -0.3, 0.6), 0.45);
-    } else if (torso) {
-      wound = v3(0, bone === 'chest' ? 0.04 : 0.03, 0.17).applyMatrix4(b[bone].matrixWorld);
-      this.#place(helper, wound.clone().add(v3(sx * 0.2, 0.0, -0.02)), v3(-sx * 0.9, -0.1, 0.2), v3(0, 0.1, 1), v3(sx, -0.4, 0.4), 0.3);
-    } else {
-      const rest = v3(sx * 0.2, -0.34, -0.3), held = v3(-sx * 0.055, -0.05, -0.37);
-      this.#place(helper, rest.lerp(held, present), v3(-sx * 0.93, 0.28, -0.22), v3(0, -0.25, 0.95), v3(sx, -0.35, -0.35), 0.85);
-      const spot = bone.startsWith('hand') ? 0.05 : bone.startsWith('fore') ? 0.12 : 0.15;
-      wound = v3(sx * -spot, 0, 0).applyMatrix4(b[bone].matrixWorld);
-    }
+    const wound = this.#present(job, { t, side, helper, sx, legs, torso });
 
-    const turns = clamp((t - 0.47) / 0.4), spin = turns * Math.PI * 2 * 4;
-    const radius = torso ? 0.15 : legs ? 0.14 : 0.125;
+    // Round and round, a little closer to the limb with every turn.
+    const spin = work.wind * Math.PI * 2 * 4, press = ramp(t, 0.88, 0.93) * (1 - ramp(t, 0.96, 1));
+    const radius = (torso ? 0.15 : legs ? 0.145 : 0.13) * (1 - press * 0.3);
     const orbit = arm
-      ? wound.clone().add(v3(Math.cos(spin) * 0.02 - sx * 0.05, Math.cos(spin) * radius + 0.01, Math.sin(spin) * radius * 0.8 + 0.03))
+      ? wound.clone().add(v3(Math.cos(spin) * 0.012 - sx * 0.05, Math.cos(spin) * radius + 0.01, Math.sin(spin) * radius * 0.75 + 0.03))
       : wound.clone().add(v3(Math.cos(spin) * radius, Math.sin(spin) * radius * (torso ? 0.3 : 0.55) + 0.05, Math.sin(spin) * radius * 0.7 + (torso ? -0.1 : 0)));
-    const dig = Math.sin(clamp((t - 0.19) / 0.17) * Math.PI);
-    const mouth = bag.group.position.clone().add(v3(-sx * 0.015, 0.17 - dig * 0.105, 0.035));
-    const atBag = ramp(t, 0.06, 0.17) * (1 - ramp(t, 0.38, 0.49));
-    const hand = orbit.lerp(mouth, atBag);
-    if (t < 0.17) hand.lerp(v3(-sx * 0.22, -0.4, -0.25), 1 - ramp(t, 0.0, 0.15));
-    this.#place(worker, hand, v3(sx * 0.55, lerp(0.15, -0.92, atBag), -0.45), v3(sx * 0.55, -0.4, lerp(-0.35, 0.5, atBag)), v3(-sx * 0.9, -0.8, 0.35), lerp(0.62, 0.35 + dig * 0.4, atBag));
-
-    cloth.visible = t > 0.27 && t < 0.9 && k.bandage > 0.5;
-    cloth.position.copy(v3(worker === 'R' ? -0.095 : 0.095, -0.04, 0.0).applyMatrix4(b[`hand${worker}`].matrixWorld));
-    cloth.rotation.set(spin, 0.2, arm ? 1.45 : 0.3);
-    cloth.scale.setScalar(1.05 - 0.55 * turns);
+    const hand = bandage.atBag(worker, work, bag.group.matrixWorld);
+    hand.wrist.lerp(orbit, work.leave);
+    hand.fingers.lerp(v3(sx * 0.55, 0.15, -0.45), work.leave).normalize();
+    hand.palm.lerp(v3(sx * 0.55, -0.4, -0.35), work.leave).normalize();
+    bandage.carry(b, worker, hand, v3(-sx, lerp(-0.35, -0.8, work.leave), 0.3), { full: work.full * (1 - ramp(t, 0.9, 0.94)), spin, size: lerp(0.75, 1, work.leave) * (1 - 0.5 * work.wind) });
+    bandage.stretch(work.wind > 0 && work.wind < 1 ? wound : null);
 
     // The wrap itself winds on as the hand circles.
-    if (t > 0.47 && t < 1 && !this.wrap) {
+    if (work.wind > 0 && t < 1 && !this.wrap) {
       this.wrap = makeWrap(bone, job.p);
       b[bone].add(this.wrap);
     }
     if (this.wrap) {
-      const grown = 0.12 + 0.88 * turns, snug = 1.12 - 0.12 * ramp(t, 0.86, 0.94);
+      const grown = 0.12 + 0.88 * work.wind, snug = 1.12 - 0.12 * ramp(t, 0.88, 0.95);
       this.wrap.scale.set(arm ? grown : snug, arm ? snug : grown, snug);
-      rig.coverWounds(bone, turns > 0.85);
+      rig.coverWounds(bone, work.wind > 0.85);
     }
+  }
+
+  // Holds the bag up first, then shows the wound to the camera. Returns where the wound is.
+  #present({ bone }, { t, side, helper, sx, legs, torso }) {
+    const { k, bag, rig } = this, b = rig.bones;
+    const shown = ramp(t, 0.45, 0.55) * k.bandage;
+    const under = (at, fingers, palm, pole, curl) => {
+      const { matrixWorld, quaternion } = bag.group;
+      const from = { at: v3(0.03, -0.228, -sx * 0.14).applyMatrix4(matrixWorld), fingers: v3(0, 0, sx).applyQuaternion(quaternion), palm: v3(0, 1, 0).applyQuaternion(quaternion) };
+      this.#place(helper, from.at.lerp(at, shown), from.fingers.lerp(fingers, shown), from.palm.lerp(palm, shown), pole, lerp(0.12, curl, shown));
+    };
+    if (legs) {
+      const knee = ramp(t, 0.42, 0.54) * (1 - ramp(t, 0.94, 1));
+      const foot = v3(side === 'L' ? 0.1 : -0.1, 0.52 * knee + ANKLE, 0.44 * knee).applyMatrix4(rig.root.matrixWorld);
+      solveLimb(b[`thigh${side}`], b[`shin${side}`], LIMB.thigh, LIMB.shin, REST_FRAME.leg, foot, v3(0, 1, -0.6));
+      const wound = v3(0, /thigh/.test(bone) ? -0.24 : -0.11, 0).applyMatrix4(b[bone].matrixWorld);
+      under(wound.clone().add(v3(sx * 0.17, 0.06, 0.06)), v3(-sx * 0.8, -0.35, -0.35), v3(0.1, -1, -0.2), v3(sx, -0.3, 0.6), 0.45);
+      return wound;
+    }
+    if (torso) {
+      const wound = v3(0, bone === 'chest' ? 0.04 : 0.03, 0.17).applyMatrix4(b[bone].matrixWorld);
+      under(wound.clone().add(v3(sx * 0.2, 0, -0.02)), v3(-sx * 0.9, -0.1, 0.2), v3(0, 0.1, 1), v3(sx, -0.4, 0.4), 0.3);
+      return wound;
+    }
+    const upper = bone.startsWith('upper');
+    under(upper ? v3(-sx * 0.2, 0.0, -0.55) : v3(-sx * 0.055, 0.0, -0.38), v3(-sx * 0.93, 0.28, -0.22), v3(0, -0.25, 0.95), v3(sx, -0.35, -0.35), 0.85);
+    return v3(sx * -(bone.startsWith('hand') ? 0.05 : bone.startsWith('fore') ? 0.12 : 0.15), 0, 0).applyMatrix4(b[bone].matrixWorld);
   }
 
   #dropWrap() {
@@ -310,21 +315,10 @@ export class Viewmodel {
 
 function buildBag() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
-  const make = (fn) => {
-    const kit = new MeshKit();
-    fn(kit, null);
-    const mesh = new THREE.Mesh(kit.geometry(false).translate(-BAG_HINGE.x, -BAG_HINGE.y, -BAG_HINGE.z), material);
-    mesh.castShadow = mesh.receiveShadow = true;
-    return mesh;
-  };
-  const group = new THREE.Group(), flap = new THREE.Group();
-  flap.add(make(bagFlap));
-  group.add(make(bagBody), flap);
-  // Dark mouth so the open bag looks deep.
-  const hole = new THREE.Mesh(new THREE.PlaneGeometry(0.056, 0.185).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#120c07' }));
-  hole.position.set(0.022, -0.0025, 0);
-  group.add(hole);
-  group.scale.setScalar(1.05);
+  const [body, flap] = ['bag_body', 'bag_flap'].map((name) => new THREE.Mesh(model(name), material));
+  body.castShadow = flap.castShadow = body.receiveShadow = flap.receiveShadow = true;
+  const group = new THREE.Group().add(body, flap);
+  group.scale.set(1.35, 1.1, 1.1);
   group.visible = false;
   return { group, flap };
 }

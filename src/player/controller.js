@@ -8,8 +8,10 @@ const LOOK_SPEED = 0.0021;
 const HIP_FOV = 74, ADS_FOV = 56;
 
 export class Controller {
-  constructor(world) {
-    this.world = world;
+  // world is set by the game whenever the map changes.
+  world = null;
+
+  constructor() {
     this.camera = new THREE.PerspectiveCamera(HIP_FOV, 1, 0.05, 1500);
     this.scopeCamera = new THREE.PerspectiveCamera(SCOPE.fov, 1, 0.3, 1500);
     this.pos = new THREE.Vector3();
@@ -24,7 +26,7 @@ export class Controller {
     Object.assign(this, {
       yaw, pitch: 0, stance: STANCE.stand, sprint: false, scoped: false, air: false, stamina: STAMINA.max, exhausted: false,
       eye: STANCES[0].eye, phase: 0, roll: 0, punch: 0, recoil: 0, recoilV: 0, scopeK: 0, zoom: SCOPE.fov, time: 0, mantle: null,
-      sway: { x: 0, y: 0 }, turnX: 0, turnY: 0, dip: 0, dipV: 0, steady: false, glance: 0, bodyOffset: 0,
+      sway: { x: 0, y: 0 }, turnX: 0, turnY: 0, dip: 0, dipV: 0, steady: false, glance: 0, runK: 0,
     });
   }
 
@@ -199,8 +201,10 @@ export class Controller {
     this.sway.y += ((Math.sin(time * 1.27 + 0.6) * 0.6 + Math.sin(time * 2.1) * 0.25 + (armHurt ? Math.sin(time * 6.7) * 0.3 : 0)) * size - this.sway.y) * soft;
 
     const pace = clamp(Math.hypot(this.vel.x, this.vel.z) / 3.3, 0, 1.6) * (this.air ? 0.2 : 1) * (1 - this.scopeK * 0.75);
-    const bob = -Math.abs(Math.cos(this.phase)) * 0.036 * pace * (this.stance === STANCE.prone ? 0.35 : 1);
-    const side = Math.sin(this.phase) * 0.018 * pace;
+    // Running is smoother than walking: the head stays level while the legs work.
+    this.runK += ((this.sprint ? 1 : 0) - this.runK) * damp(6, dt);
+    const bob = -Math.abs(Math.cos(this.phase)) * lerp(0.026, 0.011, this.runK) * pace * (this.stance === STANCE.prone ? 0.35 : 1);
+    const side = Math.sin(this.phase) * lerp(0.013, 0.006, this.runK) * pace;
     // A limp: every second step drops and tips you toward the bad leg.
     const bad = legHurt === 'L' ? -1 : 1;
     const limp = legHurt ? Math.max(0, Math.sin(this.phase)) ** 2 * pace : 0;

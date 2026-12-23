@@ -6,8 +6,24 @@ import { PALETTE } from '../palette.js';
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _e = new THREE.Euler(), _c = new THREE.Color();
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const UP = new THREE.Vector3(0, 1, 0);
 
 export const OWN_LAYER = 1;
+
+const DEBRIS = {
+  snow: { chips: ['#ffffff', '#dfe9f5', '#b9cbe0', '#6b5a4a'], dust: ['#f4f8fc', '#dbe6f2'], big: 1.2 },
+  dirt: { chips: ['#6b5138', '#4d3827', '#8a7358'], dust: ['#8d7860', '#6f5a45'], big: 1.2 },
+  wood: { chips: ['#c59b69', '#a67c4d', '#5d463b'], dust: ['#cbb79c', '#e8edf3'] },
+  rock: { chips: [PALETTE.rock, PALETTE.rockDark, '#eef3f8'], dust: ['#aeb8c4'], sparks: true },
+  brick: { chips: ['#a4604a', '#7d4637', '#d3c3b2'], dust: ['#c9a894', '#b98f7c'] },
+  sand: { chips: ['#d6c08d', '#b79d6b'], dust: ['#dccba0', '#c4ad7c'], big: 1.1 },
+  metal: { chips: ['#59636d', '#2e353c'], dust: ['#8f979f'], sparks: true },
+};
+// Loose stuff underfoot: soft puffs, then hard crumbs.
+const UNDERFOOT = {
+  snow: [['#f3f7fb', '#dce6f1'], ['#ffffff', '#d5e1ee']],
+  dirt: [['#8a745c', '#6f5a45'], ['#6b5138', '#4d3827']],
+};
 
 class Pool {
   constructor(scene, geometry, material, size, world) {
@@ -56,6 +72,7 @@ class Pool {
 
 export class Particles {
   constructor(scene, world) {
+    this.world = world;
     const flat = (o) => new THREE.MeshStandardMaterial({ flatShading: true, roughness: 0.85, ...o });
     this.shards = new Pool(scene, new THREE.TetrahedronGeometry(1, 0), flat(), 500, world);
     this.shards.mesh.castShadow = true;
@@ -79,28 +96,23 @@ export class Particles {
     }
   }
 
-  snowHit(at, n) {
-    this.spray('shards', { at, dir: n, count: 26, speed: [1.5, 6.5], spread: 0.65, size: [0.012, 0.045], colors: ['#ffffff', '#dfe9f5', '#b9cbe0'], life: [0.5, 1.3], stick: true });
-    this.spray('puffs', { at, dir: n, count: 11, speed: [0.5, 2.8], spread: 0.55, size: [0.05, 0.12], colors: ['#f4f8fc', '#dbe6f2'], life: [0.6, 1.4], grow: 2.6, gravity: 0.7, drag: 2.6 });
-    this.spray('shards', { at, dir: n, count: 5, speed: [2, 5], spread: 0.5, size: [0.012, 0.025], colors: ['#6b5a4a', '#4d4036'], life: [0.6, 1.1], stick: true });
+  // What flies off when a bullet hits something.
+  hit(kind, at, n) {
+    const { chips, dust, sparks, big = 1 } = DEBRIS[kind] ?? DEBRIS.wood;
+    this.spray('shards', { at, dir: n, count: 20, speed: [1.5, 6 * big], spread: 0.62, size: [0.012, 0.042], colors: chips, life: [0.6, 1.4], stick: true });
+    this.spray('puffs', { at, dir: n, count: Math.round(8 * big), speed: [0.4, 2.4 * big], spread: 0.58, size: [0.045, 0.1 * big], colors: dust, life: [0.5, 1.3], grow: 2.4, gravity: 0.6, drag: 2.6 });
+    if (sparks) this.spray('sparks', { at, dir: n, count: 14, speed: [4, 11], spread: 0.55, size: [0.006, 0.014], colors: ['#ffd98a', '#ffb347'], life: [0.12, 0.38] });
+    if (kind === 'tree') this.#shakeTree(at);
   }
 
-  woodHit(at, n) {
-    this.spray('shards', { at, dir: n, count: 20, speed: [1.5, 6], spread: 0.6, size: [0.012, 0.042], colors: ['#c59b69', '#a67c4d', '#5d463b'], life: [0.6, 1.5], stick: true });
-    this.spray('puffs', { at, dir: n, count: 6, speed: [0.4, 1.7], spread: 0.6, size: [0.04, 0.08], colors: ['#cbb79c', '#e8edf3'], life: [0.5, 1.1], grow: 2, gravity: 0.5, drag: 2.5 });
-    // Snow shaken loose from the boughs above.
+  // Snow shaken loose from the boughs above.
+  #shakeTree(at) {
     for (let i = 0; i < 16; i++) {
       this.puffs.add({
         pos: at.clone().add(new THREE.Vector3(rand(-1.4, 1.4), rand(1.6, 3.2), rand(-1.4, 1.4))), vel: new THREE.Vector3(rand(-0.3, 0.3), rand(-1.4, -0.2), rand(-0.3, 0.3)),
         size: rand(0.025, 0.075), life: rand(0.9, 1.7), color: new THREE.Color('#f3f7fb'), gravity: 4.2, drag: 0.8, grow: 0.5,
       });
     }
-  }
-
-  rockHit(at, n) {
-    this.spray('sparks', { at, dir: n, count: 14, speed: [4, 11], spread: 0.55, size: [0.006, 0.014], colors: ['#ffd98a', '#ffb347'], life: [0.12, 0.38] });
-    this.spray('shards', { at, dir: n, count: 14, speed: [1.5, 5.5], spread: 0.6, size: [0.01, 0.032], colors: [PALETTE.rock, PALETTE.rockDark, '#eef3f8'], life: [0.5, 1.2], stick: true });
-    this.spray('puffs', { at, dir: n, count: 5, speed: [0.4, 1.6], spread: 0.6, size: [0.04, 0.08], colors: ['#aeb8c4'], life: [0.5, 1], grow: 2, gravity: 0.4, drag: 2.5 });
   }
 
   blood(at, dir, big, onRest) {
@@ -122,20 +134,25 @@ export class Particles {
     this.spray(mine ? 'ownSmoke' : 'puffs', { at, dir, count: 8, speed: [0.8, 4], spread: 0.3, size: [0.022, 0.05], colors: ['#eef2f6', '#d5dce4'], life: [0.35, 0.8], grow: 2.2, gravity: -0.3, drag: 3.4 });
   }
 
-  // The kick of snow a shot raises when you lie or crouch close to the ground.
+  // The kick a shot raises when you lie or crouch close to the ground.
   groundBlast(at) {
-    this.spray('ownSmoke', { at, dir: new THREE.Vector3(0, 0.55, 0), count: 13, speed: [0.8, 2.6], spread: 1.2, size: [0.05, 0.11], colors: ['#f3f7fb', '#dce6f1'], life: [0.5, 1.2], grow: 2.4, gravity: 0.6, drag: 2.8 });
+    const [soft] = this.#underfoot(at);
+    this.spray('ownSmoke', { at, dir: UP.clone().multiplyScalar(0.55), count: 13, speed: [0.8, 2.6], spread: 1.2, size: [0.05, 0.11], colors: soft, life: [0.5, 1.2], grow: 2.4, gravity: 0.6, drag: 2.8 });
   }
 
   step(at, strong) {
-    this.spray('puffs', { at, dir: new THREE.Vector3(0, 1, 0), count: strong ? 4 : 2, speed: [0.3, strong ? 1.4 : 0.7], spread: 0.9, size: [0.018, 0.04], colors: ['#f3f7fb'], life: [0.35, 0.8], grow: 1.7, gravity: 1.4, drag: 2.4 });
-    if (strong) this.spray('shards', { at, dir: new THREE.Vector3(0, 1, 0), count: 5, speed: [0.8, 2.4], spread: 0.6, size: [0.008, 0.022], colors: ['#ffffff', '#d5e1ee'], life: [0.4, 0.8], stick: true });
+    const [soft, hard] = this.#underfoot(at);
+    this.spray('puffs', { at, dir: UP, count: strong ? 4 : 2, speed: [0.3, strong ? 1.4 : 0.7], spread: 0.9, size: [0.018, 0.04], colors: soft, life: [0.35, 0.8], grow: 1.7, gravity: 1.4, drag: 2.4 });
+    if (strong) this.spray('shards', { at, dir: UP, count: 5, speed: [0.8, 2.4], spread: 0.6, size: [0.008, 0.022], colors: hard, life: [0.4, 0.8], stick: true });
   }
 
   bodyFall(at) {
-    this.spray('puffs', { at, dir: new THREE.Vector3(0, 0.6, 0), count: 24, speed: [0.8, 3.2], spread: 1.3, size: [0.07, 0.17], colors: ['#f6f9fc', '#dbe6f1'], life: [0.7, 1.6], grow: 2.3, gravity: 0.7, drag: 2.5 });
-    this.spray('shards', { at, dir: new THREE.Vector3(0, 1, 0), count: 24, speed: [1, 4], spread: 0.8, size: [0.012, 0.04], colors: ['#ffffff', '#d5e1ee'], life: [0.6, 1.3], stick: true });
+    const [soft, hard] = this.#underfoot(at);
+    this.spray('puffs', { at, dir: UP.clone().multiplyScalar(0.6), count: 24, speed: [0.8, 3.2], spread: 1.3, size: [0.07, 0.17], colors: soft, life: [0.7, 1.6], grow: 2.3, gravity: 0.7, drag: 2.5 });
+    this.spray('shards', { at, dir: UP, count: 24, speed: [1, 4], spread: 0.8, size: [0.012, 0.04], colors: hard, life: [0.6, 1.3], stick: true });
   }
+
+  #underfoot({ x, z }) { return UNDERFOOT[this.world.surface(x, z)]; }
 
   casing(at, dir) {
     this.shards.add({ pos: at.clone(), vel: dir.clone().multiplyScalar(1.7).add(new THREE.Vector3(0, 1.6, 0)), size: 0.014, life: 2.4, color: new THREE.Color('#d8a63c'), stick: true, spin: 22 });

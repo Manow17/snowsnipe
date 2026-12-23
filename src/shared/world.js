@@ -1,65 +1,65 @@
-// The forest as pure data: terrain heights, cracks, trees, rocks, logs, hideouts and
-// colliders. No rendering here, so the match rules and the bot can use it too.
+// The ground and everything solid on it, as pure data: heights, cracks, trees, props, plants
+// and colliders. No rendering here, so the match rules and the bots can use it too.
+// Each map extends this, fills in plan() and dress(), and calls build().
 
-import { makeRng, noise2, fbm, clamp, lerp, smoothstep } from './noise.js';
+import { makeRng, noise2, clamp, lerp, smoothstep } from './noise.js';
+import { SOLIDS } from './solids.js';
 
-export const WORLD = { size: 220, cell: 0.5, playRadius: 90, seed: 4207 };
+export const WORLD = { size: 220, cell: 0.5, playRadius: 90 };
 
 const HASH_CELL = 5;
+// How tall a person is when squeezing under or past something.
+const BODY = 1.6;
 
 export class World {
-  constructor(seed = WORLD.seed) {
+  constructor(seed) {
     this.seed = seed;
     this.rng = makeRng(seed);
     this.half = WORLD.size / 2;
     this.n = Math.round(WORLD.size / WORLD.cell) + 1;
-
-    this.hideouts = this.#placeHideouts();
-    this.lanes = this.#placeLanes();
-    this.cracks = this.#placeCracks();
-    this.heights = this.#bakeHeights();
-
+    // Spawn pockets, then ditches you can hide in.
+    this.hideouts = [];
+    this.cracks = [];
     this.trees = [];
-    this.rocks = [];
-    this.logs = [];
+    this.props = [];
+    this.plants = [];
+    // Flames and smoke: { x, y, z, size, smoke }, and where you stand in the lobby.
+    this.fires = [];
+    this.stage = { x: 0, z: 0, turn: 0 };
     this.colliders = [];
     this.hash = new Map();
     this.stamp = 0;
+  }
 
-    this.#dressHideouts();
-    this.#dressCracks();
-    this.#scatterRocksAndLogs();
-    this.#plantTrees();
+  // Called by every map's constructor, once its own methods exist.
+  build() {
+    this.plan();
+    this.heights = this.#bakeHeights();
+    this.dress();
     this.#buildColliders();
   }
 
+  // Subclasses: baseHeight(x, z), plan(), carve(x, z, h), dress(), and how the ground looks:
+  // dirt 0 (snow) to 1 (bare earth), grassy 0 to 1.
+  dirt() { return 0; }
+  grassy() { return 0; }
+  surface(x, z) { return this.dirt(x, z) > 0.5 ? 'dirt' : 'snow'; }
+
   // ---------------------------------------------------------------- terrain
 
-  baseHeight(x, z) {
-    const r = Math.hypot(x, z);
-    let h = 3.6 * fbm(x / 52, z / 52, 3, this.seed) + 0.8 * fbm(x / 15, z / 15, 2, this.seed + 5);
-    h += 0.12 * noise2(x / 2.7, z / 2.7, this.seed + 9);
-    h = lerp(0, h, smoothstep(6, 22, r));
-    const ridge = 0.75 + 0.45 * noise2(x / 30, z / 30, this.seed + 21);
-    h += 30 * ridge * Math.pow(smoothstep(88, 175, r), 1.05) + 5 * smoothstep(88, 98, r);
-    return h;
-  }
-
-  #carve(x, z, h) {
-    for (const spot of this.hideouts) {
-      const d = Math.hypot(x - spot.x, z - spot.z);
-      if (d < 9) h = lerp(spot.y - 0.35, h, smoothstep(3.2, 9, d));
-    }
+  carve(x, z, h) {
+    let dig = 0, rim = 0;
     for (const crack of this.cracks) {
       if (Math.hypot(x - crack.cx, z - crack.cz) > crack.reach) continue;
       const { d, t } = distToPath(crack.pts, x, z);
-      const width = crack.width * (0.85 + 0.25 * noise2(x / 3, z / 3, this.seed + 31));
+      const width = crack.width * (crack.even ? 1 : 0.85 + 0.25 * noise2(x / 3, z / 3, this.seed + 31));
       if (d > width * 2.6) continue;
-      const taper = smoothstep(0, 0.26, t) * smoothstep(1, 0.74, t);
-      h -= crack.depth * taper * (1 - smoothstep(0.52, 1, d / width));
-      h += 0.24 * taper * smoothstep(0.9, 1.25, d / width) * smoothstep(2.4, 1.4, d / width);
+      const ramp = crack.ramp ?? 0.26;
+      const taper = smoothstep(0, ramp, t) * smoothstep(1, 1 - ramp, t);
+      dig = Math.max(dig, crack.depth * taper * (1 - smoothstep(crack.even ? 0.72 : 0.52, 1, d / width)));
+      rim = Math.max(rim, 0.24 * taper * smoothstep(0.9, 1.25, d / width) * smoothstep(2.4, 1.4, d / width));
     }
-    return h;
+    return h - dig + rim * (1 - smoothstep(0, 0.4, dig));
   }
 
   #bakeHeights() {
@@ -69,7 +69,7 @@ export class World {
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
         const x = i * WORLD.cell - half, z = j * WORLD.cell - half;
-        heights[j * n + i] = this.#carve(x, z, this.baseHeight(x, z));
+        heights[j * n + i] = this.carve(x, z, this.baseHeight(x, z));
       }
     }
     return heights;
@@ -105,198 +105,75 @@ export class World {
     return best;
   }
 
-  // ---------------------------------------------------------------- placement
+  // ---------------------------------------------------------------- placing things
 
-  #placeHideouts() {
-    const kinds = ['leanto', 'stones', 'log', 'den'];
-    const count = 8;
-    return Array.from({ length: count }, (_, i) => {
-      const a = (i / count) * Math.PI * 2 + 0.2 + (this.rng() - 0.5) * 0.35;
-      const r = 60 + this.rng() * 19;
-      const x = Math.cos(a) * r, z = Math.sin(a) * r;
-      // yaw uses the camera convention: forward = (-sin yaw, -cos yaw), looking to the centre
-      return { x, z, y: 0, yaw: Math.atan2(x, z), kind: kinds[i % kinds.length] };
+  // turn is a rotation around Y; scale is one number or [x, y, z]; tilt pitches it (logs on slopes).
+  addProp(model, x, z, { turn = 0, scale = 1, lift = 0, y = this.height(x, z) + lift, tilt = 0 } = {}) {
+    const prop = { model, x, y, z, turn, tilt, scale: Array.isArray(scale) ? scale : [scale, scale, scale] };
+    this.props.push(prop);
+    return prop;
+  }
+
+  addRock(x, z, size, squash = 0.75, sink = 0.25) {
+    const sx = size * (0.85 + this.rng() * 0.4), sz = size * (0.85 + this.rng() * 0.4), sy = size * squash;
+    return this.addProp(`rock${Math.floor(this.rng() * 4)}`, x, z, { lift: sy * (1 - sink * 2) * 0.55, scale: [sx, sy, sz], turn: this.rng() * Math.PI * 2 });
+  }
+
+  addLog(x, z, turn, length, r) {
+    const dx = Math.sin(turn) * length * 0.5, dz = Math.cos(turn) * length * 0.5;
+    const a = [x - dx, 0, z - dz], b = [x + dx, 0, z + dz];
+    for (const end of [a, b]) end[1] = this.height(end[0], end[2]) + r * 0.72;
+    const rise = b[1] - a[1], long = Math.hypot(length, rise);
+    const log = this.addProp(this.rng() < 0.5 ? 'log0' : 'log1', x, z, {
+      y: (a[1] + b[1]) / 2, turn, tilt: -Math.asin(rise / long), scale: [r / 0.35, r / 0.35, long / 4],
     });
+    return Object.assign(log, { a, b, r });
   }
 
-  #placeLanes() {
-    return Array.from({ length: 7 }, (_, i) => {
-      const a = (i / 7) * Math.PI + this.rng() * 0.3;
-      const off = (this.rng() - 0.5) * 70;
-      return { nx: Math.cos(a), nz: Math.sin(a), off, width: 2.4 + this.rng() * 1.8 };
-    });
+  addTree(x, z, kind, height, r) {
+    const tree = { x, z, y: this.height(x, z) - 0.12, kind, height, r, rot: this.rng() * Math.PI * 2, variant: this.rng(), tint: this.rng() };
+    this.trees.push(tree);
+    return tree;
   }
 
-  #placeCracks() {
-    const cracks = [];
-    let guard = 0;
-    while (cracks.length < 13 && guard++ < 400) {
-      const a = this.rng() * Math.PI * 2, r = 15 + Math.sqrt(this.rng()) * 62;
-      const cx = Math.cos(a) * r, cz = Math.sin(a) * r;
-      const reach = 17;
-      if (this.hideouts.some((s) => Math.hypot(s.x - cx, s.z - cz) < 19)) continue;
-      if (cracks.some((c) => Math.hypot(c.cx - cx, c.cz - cz) < 21)) continue;
-      const length = 15 + this.rng() * 11;
-      let dir = this.rng() * Math.PI * 2;
-      const steps = 6;
-      const pts = [[0, 0]];
-      for (let i = 0; i < steps; i++) {
-        dir += (this.rng() - 0.5) * 1.15;
-        const [px, pz] = pts[pts.length - 1];
-        pts.push([px + (Math.cos(dir) * length) / steps, pz + (Math.sin(dir) * length) / steps]);
-      }
-      const mx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
-      const mz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
-      cracks.push({
-        cx, cz, reach,
-        pts: pts.map(([x, z]) => [x - mx + cx, z - mz + cz]),
-        width: 1.55 + this.rng() * 0.45,
-        depth: 1.4 + this.rng() * 0.35,
-      });
-    }
-    return cracks;
-  }
+  addFire(x, z, { lift = 0, size = 0, smoke = 0 }) { this.fires.push({ x, y: this.height(x, z) + lift, z, size, smoke }); }
 
-  #addRock(x, z, size, squash = 0.75, sink = 0.25) {
-    const sx = size * (0.85 + this.rng() * 0.4), sz = size * (0.85 + this.rng() * 0.4);
-    const sy = size * squash;
-    this.rocks.push({
-      x, z, y: this.height(x, z) + sy * (1 - sink * 2) * 0.55,
-      sx, sy, sz, rot: this.rng() * Math.PI * 2, variant: Math.floor(this.rng() * 4),
-    });
-  }
-
-  #addTree(x, z, kind, height) {
-    const young = kind === 'young';
-    this.trees.push({
-      x, z, y: this.height(x, z) - 0.12, kind, height,
-      r: young ? 0.09 : 0.17 + height * 0.0165,
-      rot: this.rng() * Math.PI * 2,
-      variant: Math.floor(this.rng() * (young ? 2 : 4)),
-      tint: this.rng(),
-    });
-  }
-
-  #addLog(x, z, yaw, length, r) {
-    const dx = Math.sin(yaw) * length * 0.5, dz = Math.cos(yaw) * length * 0.5;
-    const ax = x - dx, az = z - dz, bx = x + dx, bz = z + dz;
-    this.logs.push({
-      a: [ax, this.height(ax, az) + r * 0.72, az],
-      b: [bx, this.height(bx, bz) + r * 0.72, bz],
-      r,
-    });
-  }
-
-  // Each spawn is a little pocket: dense young spruces round the back and sides, cover in front.
-  #dressHideouts() {
-    for (const s of this.hideouts) {
-      const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
-      const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
-      const at = (f, r) => [s.x + fx * f + rx * r, s.z + fz * f + rz * r];
-
-      for (let i = 0; i < 13; i++) {
-        const a = lerp(0.62, Math.PI * 2 - 0.62, i / 12);
-        const rad = 4.1 + this.rng() * 1.2;
-        const [x, z] = at(Math.cos(a) * rad, Math.sin(a) * rad);
-        this.#addTree(x, z, i % 4 === 1 ? 'spruce' : 'young', i % 4 === 1 ? 9 + this.rng() * 4 : 2.6 + this.rng() * 1.4);
-      }
-      if (s.kind === 'log') this.#addLog(...at(2.6, 0.2), s.yaw + Math.PI / 2, 4.4, 0.42);
-      if (s.kind === 'stones') {
-        for (let i = 0; i < 5; i++) {
-          const a = lerp(-0.95, 0.95, i / 4);
-          if (i === 2) continue;
-          this.#addRock(...at(Math.cos(a) * 3, Math.sin(a) * 3), 0.7 + this.rng() * 0.35, 0.95);
-        }
-      }
-      if (s.kind === 'leanto') this.#addRock(...at(2.9, -1.3), 0.85, 0.8);
-      if (s.kind === 'den') {
-        this.#addRock(...at(2.8, 1.5), 0.95, 0.85);
-        this.#addRock(...at(2.7, -1.7), 0.75, 0.9);
-      }
-    }
-  }
-
-  // Jagged stones along the lip of every crack give you something to peek past.
-  #dressCracks() {
-    for (const c of this.cracks) {
-      for (let i = 1; i < c.pts.length - 1; i++) {
-        const [x0, z0] = c.pts[i - 1], [x1, z1] = c.pts[i + 1];
-        const len = Math.hypot(x1 - x0, z1 - z0) || 1;
-        const nx = -(z1 - z0) / len, nz = (x1 - x0) / len;
-        const side = this.rng() < 0.5 ? 1 : -1;
-        const off = c.width * 1.22;
-        this.#addRock(c.pts[i][0] + nx * off * side, c.pts[i][1] + nz * off * side, 0.42 + this.rng() * 0.4, 0.85);
-      }
-    }
-  }
-
-  #isOpen(x, z, crackGap, hideoutGap) {
-    if (Math.hypot(x, z) < 11) return false;
-    if (this.hideouts.some((s) => Math.hypot(s.x - x, s.z - z) < hideoutGap)) return false;
-    return !this.cracks.some((c) => Math.hypot(c.cx - x, c.cz - z) < c.reach + 3
-      && distToPath(c.pts, x, z).d < c.width + crackGap);
-  }
-
-  #scatterRocksAndLogs() {
-    for (let i = 0; i < 90; i++) {
-      const a = this.rng() * Math.PI * 2, r = 12 + Math.sqrt(this.rng()) * 76;
-      const x = Math.cos(a) * r, z = Math.sin(a) * r;
-      if (!this.#isOpen(x, z, 1.4, 7)) continue;
-      const big = this.rng();
-      this.#addRock(x, z, big > 0.82 ? 1.5 + this.rng() * 0.9 : 0.5 + this.rng() * 0.6, 0.8);
-      if (big > 0.6) this.#addRock(x + 1.1 + this.rng(), z + this.rng() - 0.5, 0.4 + this.rng() * 0.3, 0.7);
-    }
-    let logs = 0;
-    for (let i = 0; i < 80 && logs < 20; i++) {
-      const a = this.rng() * Math.PI * 2, r = 14 + Math.sqrt(this.rng()) * 70;
-      const x = Math.cos(a) * r, z = Math.sin(a) * r;
-      if (!this.#isOpen(x, z, 3.4, 8)) continue;
-      this.#addLog(x, z, this.rng() * Math.PI, 3.5 + this.rng() * 3, 0.3 + this.rng() * 0.16);
-      logs++;
-    }
-  }
-
-  #plantTrees() {
-    const step = 3.5, reach = 108;
-    const taken = this.trees.map((t) => [t.x, t.z]);
-    for (let gx = -reach; gx <= reach; gx += step) {
-      for (let gz = -reach; gz <= reach; gz += step) {
-        const x = gx + (this.rng() - 0.5) * step * 0.95, z = gz + (this.rng() - 0.5) * step * 0.95;
-        const roll = this.rng(), size = this.rng();
-        const r = Math.hypot(x, z);
-        if (r > reach || !this.#isOpen(x, z, 0.9, 6)) continue;
-        const thick = smoothstep(-0.5, 0.45, noise2(x / 21, z / 21, this.seed + 40));
-        const density = r > 88 ? 0.5 : 0.1 + 0.42 * thick;
-        if (roll > density) continue;
-        if (r < 86 && this.lanes.some((l) => Math.abs(l.nx * x + l.nz * z - l.off) < l.width)) continue;
-        if (taken.some(([tx, tz]) => (tx - x) ** 2 + (tz - z) ** 2 < 5)) continue;
-        if (this.rocks.some((k) => (k.x - x) ** 2 + (k.z - z) ** 2 < (k.sx + 0.6) ** 2)) continue;
-        if (this.logs.some((l) => distToPath([[l.a[0], l.a[2]], [l.b[0], l.b[2]]], x, z).d < 0.9)) continue;
-        taken.push([x, z]);
-        const young = r < 88 && size < 0.24;
-        this.#addTree(x, z, young ? 'young' : 'spruce', young ? 1.7 + this.rng() * 1.9 : 8.5 + size * 7);
-      }
-    }
+  addPlant(model, x, z, scale) {
+    this.plants.push({ model, x, y: this.height(x, z) - 0.03, z, turn: this.rng() * Math.PI * 2, scale, tint: this.rng() });
   }
 
   // ---------------------------------------------------------------- colliders
 
   #buildColliders() {
-    this.trees.forEach((t, i) => {
+    this.trees.forEach((t, index) => {
       if (t.kind === 'young') return;
-      this.#insert({ type: 'cyl', kind: 'tree', index: i, x: t.x, z: t.z, r: t.r, y0: t.y - 0.5, y1: t.y + t.height }, t.r);
+      this.#insert({ type: 'cyl', kind: 'tree', index, x: t.x, z: t.z, r: t.r, y0: t.y - 0.5, y1: t.y + t.height }, t.r);
     });
-    this.rocks.forEach((k, i) => {
-      this.#insert({
-        type: 'ell', kind: 'rock', index: i, x: k.x, y: k.y, z: k.z, rx: k.sx * 0.94, ry: k.sy * 0.94, rz: k.sz * 0.94,
-        c: Math.cos(k.rot), s: Math.sin(k.rot),
-      }, Math.max(k.sx, k.sz));
+    this.props.forEach((p, index) => {
+      const c = Math.cos(p.turn), s = Math.sin(p.turn);
+      if (p.a) {
+        this.#insert({ type: 'cap', kind: 'log', index, x: p.x, z: p.z, a: p.a, b: p.b, r: p.r }, Math.hypot(p.b[0] - p.a[0], p.b[2] - p.a[2]) / 2 + p.r);
+      } else if (/^(rock|rubble|stump)/.test(p.model)) {
+        const [rx, ry, rz] = p.model === 'rubble' ? [1.45, 0.65, 1.45] : p.model === 'stump0' ? [0.4, 0.5, 0.4] : [0.94, 0.94, 0.94];
+        const size = { rx: rx * p.scale[0], ry: ry * p.scale[1], rz: rz * p.scale[2] };
+        this.#insert({ type: 'ell', kind: p.model === 'stump0' ? 'log' : 'rock', index, x: p.x, y: p.y, z: p.z, ...size, c, s }, Math.max(size.rx, size.rz));
+      }
+      for (const [x0, x1, y0, y1, z0, z1, turn = 0] of SOLIDS[p.model]?.boxes ?? []) {
+        const { kind, thin = false } = SOLIDS[p.model];
+        const mx = ((x0 + x1) / 2) * p.scale[0], mz = ((z0 + z1) / 2) * p.scale[2], a = p.turn + turn;
+        const hx = ((x1 - x0) / 2) * p.scale[0], hz = ((z1 - z0) / 2) * p.scale[2];
+        this.#insert({
+          type: 'box', kind, thin, index, x: p.x + mx * c + mz * s, z: p.z - mx * s + mz * c, hx, hz,
+          y0: p.y + y0 * p.scale[1], y1: p.y + y1 * p.scale[1], c: Math.cos(a), s: Math.sin(a),
+        }, Math.hypot(hx, hz));
+      }
     });
-    this.logs.forEach((l, i) => {
-      const mx = (l.a[0] + l.b[0]) / 2, mz = (l.a[2] + l.b[2]) / 2;
-      this.#insert({ type: 'cap', kind: 'log', index: i, x: mx, z: mz, a: l.a, b: l.b, r: l.r },
-        Math.hypot(l.b[0] - l.a[0], l.b[2] - l.a[2]) / 2 + l.r);
-    });
+    // Bushes hide you from eyes. Bullets and legs go straight through.
+    for (const p of this.plants) {
+      if (!p.model.startsWith('bush')) continue;
+      const r = 0.7 * p.scale;
+      this.#insert({ type: 'ell', kind: 'bush', leafy: true, index: -1, x: p.x, y: p.y + r * 0.9, z: p.z, rx: r, ry: r * 0.95, rz: r, c: 1, s: 0 }, r);
+    }
   }
 
   #insert(col, bound) {
@@ -329,8 +206,12 @@ export class World {
   ground(x, z, feetY, step = 0.42) {
     let best = this.height(x, z);
     this.near(x, z, 0.1, (c) => {
+      if (c.leafy || c.thin) return;
       let top = -Infinity;
-      if (c.type === 'ell') {
+      if (c.type === 'box') {
+        const dx = x - c.x, dz = z - c.z;
+        if (Math.abs(dx * c.c - dz * c.s) < c.hx && Math.abs(dx * c.s + dz * c.c) < c.hz) top = c.y1;
+      } else if (c.type === 'ell') {
         const lx = ((x - c.x) * c.c - (z - c.z) * c.s) / c.rx, lz = ((x - c.x) * c.s + (z - c.z) * c.c) / c.rz;
         const k = 1 - lx * lx - lz * lz;
         if (k > 0) top = c.y + c.ry * Math.sqrt(k);
@@ -346,8 +227,11 @@ export class World {
   // Pushes a standing cylinder out of solid props. Mutates and returns pos {x,y,z}.
   collide(pos, radius, step = 0.42) {
     this.near(pos.x, pos.z, radius + 0.2, (c) => {
+      if (c.leafy) return;
       if (c.type === 'cyl') {
         pushOut(pos, c.x, c.z, c.r + radius);
+      } else if (c.type === 'box') {
+        if (c.y1 > pos.y + step && c.y0 < pos.y + BODY) pushOutOfBox(pos, c, radius);
       } else if (c.type === 'ell') {
         if (c.y + c.ry <= pos.y + step) return;
         const dx = pos.x - c.x, dz = pos.z - c.z;
@@ -374,8 +258,8 @@ export class World {
     return pos;
   }
 
-  // First solid thing along a ray, or null. Foliage never blocks bullets.
-  raycast(o, d, maxT) {
+  // First solid thing along a ray, or null. Bushes only count when asking what an eye can see.
+  raycast(o, d, maxT, sight = false) {
     let best = null, bestT = maxT;
     const hit = (t, kind, index, nx, ny, nz) => {
       if (t >= 0 && t < bestT) { bestT = t; best = { t, kind, index, normal: [nx, ny, nz] }; }
@@ -391,7 +275,7 @@ export class World {
           for (const c of this.hash.get(i * 4096 + j) ?? []) {
             if (c.stamp === stamp) continue;
             c.stamp = stamp;
-            rayCollider(c, o, d, hit);
+            if (!c.thin && (sight || !c.leafy)) rayCollider(c, o, d, hit);
           }
         }
       }
@@ -419,7 +303,7 @@ export class World {
   canSee(a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     const len = Math.hypot(dx, dy, dz);
-    return !this.raycast(a, [dx / len, dy / len, dz / len], len - 0.35);
+    return !this.raycast(a, [dx / len, dy / len, dz / len], len - 0.35, true);
   }
 
   // Two hideouts far apart and out of sight of each other, avoiding the pair used last round.
@@ -455,8 +339,52 @@ function pushOut(pos, x, z, r) {
   pos.z = z + (dz / d) * r;
 }
 
+function pushOutOfBox(pos, c, radius) {
+  const dx = pos.x - c.x, dz = pos.z - c.z;
+  const lx = dx * c.c - dz * c.s, lz = dx * c.s + dz * c.c;
+  const px = clamp(lx, -c.hx, c.hx), pz = clamp(lz, -c.hz, c.hz);
+  let ox = lx - px, oz = lz - pz;
+  const d = Math.hypot(ox, oz);
+  if (d >= radius) return;
+  if (d > 1e-5) {
+    ox = px + (ox / d) * radius;
+    oz = pz + (oz / d) * radius;
+  } else if (c.hx - Math.abs(lx) < c.hz - Math.abs(lz)) {
+    ox = Math.sign(lx || 1) * (c.hx + radius);
+    oz = lz;
+  } else {
+    ox = lx;
+    oz = Math.sign(lz || 1) * (c.hz + radius);
+  }
+  pos.x = c.x + ox * c.c + oz * c.s;
+  pos.z = c.z - ox * c.s + oz * c.c;
+}
+
+function rayBox(c, o, d, hit) {
+  const wx = o[0] - c.x, wz = o[2] - c.z;
+  const from = [wx * c.c - wz * c.s, o[1] - (c.y0 + c.y1) / 2, wx * c.s + wz * c.c];
+  const dir = [d[0] * c.c - d[2] * c.s, d[1], d[0] * c.s + d[2] * c.c];
+  const half = [c.hx, (c.y1 - c.y0) / 2, c.hz];
+  let near = -Infinity, far = Infinity, axis = 0;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(dir[i]) < 1e-9) {
+      if (Math.abs(from[i]) > half[i]) return;
+      continue;
+    }
+    const a = (-Math.sign(dir[i]) * half[i] - from[i]) / dir[i], b = (Math.sign(dir[i]) * half[i] - from[i]) / dir[i];
+    if (a > near) { near = a; axis = i; }
+    far = Math.min(far, b);
+  }
+  if (near > far || near < 0) return;
+  const n = [0, 0, 0];
+  n[axis] = -Math.sign(dir[axis]);
+  hit(near, c.kind, c.index, n[0] * c.c + n[2] * c.s, n[1], -n[0] * c.s + n[2] * c.c);
+}
+
 function rayCollider(c, o, d, hit) {
-  if (c.type === 'cyl') {
+  if (c.type === 'box') {
+    rayBox(c, o, d, hit);
+  } else if (c.type === 'cyl') {
     const ox = o[0] - c.x, oz = o[2] - c.z;
     const a = d[0] * d[0] + d[2] * d[2];
     const b = ox * d[0] + oz * d[2];

@@ -1,6 +1,6 @@
 // Every screen that is not the 3D world: menu, lobby, pause, result.
 
-import { DEFAULT_LOOKS, LOOK_OPTIONS, MATCH, POSES, sanitizeLook } from '../shared/config.js';
+import { COOP, DEFAULT_LOOKS, GAMES, LOOK_OPTIONS, MATCH, POSES, sanitizeLook } from '../shared/config.js';
 import { PALETTE } from '../palette.js';
 import { h } from './dom.js';
 import { Hud } from './hud.js';
@@ -11,6 +11,12 @@ const LABELS = {
   flex: 'Flex', lean: 'Lean on it', dance: 'Dance', ready: 'At ease',
 };
 const label = (id) => LABELS[id] ?? id[0].toUpperCase() + id.slice(1);
+
+const GAME_NAMES = {
+  forest: ['Forest duel', 'You against your friend in the snow. First to three.'],
+  field: ['Battlefield duel', 'You against your friend in a ruined war zone. First to three.'],
+  coop: ['Hunt the Germans', `Side by side behind enemy lines. Take out all ${COOP.soldiers[1]} of them, or ${COOP.soldiers[0]} if you go alone.`],
+};
 
 const CONTROLS = [
   ['W A S D', 'Move'], ['Shift', 'Sprint, or hold your breath while scoped'], ['C', 'Crouch'], ['Z', 'Lie down'], ['Space', 'Jump, or climb out of a crack'],
@@ -30,11 +36,7 @@ export class UI {
     this.invited = new URLSearchParams(location.search).get('room')?.toUpperCase().slice(0, 4) ?? '';
     this.toasts = h('div.toasts', { role: 'status' });
     this.showMenu();
-    root.addEventListener('click', (e) => { if (e.target.closest('button')) game.audio.play('ui_click', { gain: 0.5 }); });
-    root.addEventListener('mouseover', (e) => {
-      const b = e.target.closest('button');
-      if (b && !b.contains(e.relatedTarget)) game.audio.play('ui_hover', { gain: 0.16 });
-    });
+    root.addEventListener('click', (e) => { if (e.target.closest('button')) game.audio.play('ui_click', { gain: 0.35 }); });
   }
 
   #screen(...nodes) {
@@ -78,7 +80,7 @@ export class UI {
       warn);
     this.#screen(h('main.menu', {},
       h('h1.logo', {}, 'Snow', h('br'), 'snipe'),
-      h('p.lede', {}, 'One friend. One forest. First to three.'),
+      h('p.lede', {}, 'Duel a friend in the snow, or hunt the Germans together.'),
       panel));
   }
 
@@ -98,6 +100,8 @@ export class UI {
     }
 
     this.roster = h('ul.roster');
+    this.games = h('div.games', { role: 'group', ariaLabel: 'Game' }, Object.keys(GAMES).map((game) => h('button', { value: game, onclick: () => this.game.net.send('game', { game }) }, GAME_NAMES[game][0])));
+    this.gameNote = h('p.hint');
     this.readyButton = h('button.primary.big', { onclick: () => this.game.net.send('ready', { on: !this.isReady }) }, 'Ready');
     this.botButton = h('button', { onclick: () => this.game.net.send('bot') }, 'Practise with a bot');
     this.poseRow = h('div.poses', { role: 'group', ariaLabel: 'Pose' }, POSES.map((pose) => h('button', { value: pose, onclick: () => this.game.net.send('pose', { pose }) }, label(pose))));
@@ -121,7 +125,7 @@ export class UI {
     this.#screen(h('main.lobby', {},
       h('section.panel.room', {},
         h('h1.logo.small', {}, 'Snowsnipe'),
-        invite, this.roster,
+        invite, this.roster, this.games, this.gameNote,
         h('button.quiet', { onclick: () => { this.#forgetInvite(); this.game.leave(); } }, 'Leave')),
       this.#wardrobe(),
       h('section.bottom', {}, this.poseRow, h('div.row.actions', {}, this.botButton, this.readyButton))));
@@ -156,23 +160,25 @@ export class UI {
     return h('section.panel.wardrobe', {}, h('h2', {}, 'Dress your guy'), h('div.swatches', {}, swatches), rows, h('button.quiet', { onclick: shuffle }, 'Surprise me'));
   }
 
-  updateLobby(players, me) {
+  updateLobby(players, me, game) {
     if (!this.roster?.isConnected) this.showLobby(this.code);
-    const mine = players.find((p) => p.id === me);
+    const mine = players.find((p) => p.id === me), { coop } = GAMES[game];
+    for (const b of this.games.children) b.setAttribute('aria-pressed', b.value === game);
+    this.gameNote.textContent = GAME_NAMES[game][1];
     this.isReady = mine.ready;
     this.roster.replaceChildren(
       ...players.map((p) => h('li', {}, h('span.who', {}, p.name + (p.id === me ? ' (you)' : '')), h(p.ready ? 'span.state.on' : 'span.state', {}, p.ready ? 'Ready' : 'Getting dressed'))),
-      ...(players.length < 2 ? [h('li.empty', {}, 'Waiting for your friend')] : []));
+      ...(players.length < 2 ? [h('li.empty', {}, coop ? 'Your friend can still join' : 'Waiting for your friend')] : []));
     this.readyButton.textContent = mine.ready ? 'Not ready' : 'Ready';
-    this.readyButton.disabled = players.length < 2;
-    this.botButton.hidden = players.length > 1;
+    this.readyButton.disabled = !coop && players.length < 2;
+    this.botButton.hidden = coop || players.length > 1;
     for (const b of this.poseRow.children) b.setAttribute('aria-pressed', b.value === mine.pose);
   }
 
   // ---------------------------------------------------------------- match
 
-  showHud() {
-    this.hud.reset();
+  showHud(coop) {
+    this.hud.reset(coop);
     this.#screen(this.hud.el);
   }
 
@@ -193,22 +199,40 @@ export class UI {
     this.root.append(this.overlay);
   }
 
-  showResult(outcome, me, foe, seconds) {
+  // wait: seconds until everyone is back in the lobby.
+  showResult({ outcome, coop, me, other, wait, ...battle }) {
     this.overlay?.remove();
-    const title = { win: 'You win', lose: `${foe.name} wins`, draw: 'Nobody wins' }[outcome];
-    const count = h('span', {}, String(Math.round(seconds)));
+    const count = h('span', {}, String(Math.round(wait)));
     const tick = setInterval(() => {
       count.textContent = String(Math.max(0, Number(count.textContent) - 1));
       if (!count.isConnected) clearInterval(tick);
     }, 1000);
+    const { title, score, why } = coop ? battleReport(outcome, me, other, battle) : duelReport(outcome, me, other);
     this.overlay = h(`div.veil.result.${outcome}`, {}, h('div.panel.stack', {},
-      h('h1.logo', {}, title),
-      h('p.final', {}, h('b', {}, String(me.kills)), ' to ', h('b', {}, String(foe.kills))),
-      h('p', {}, outcome === 'draw' ? 'Time ran out with no one ahead.' : me.kills >= MATCH.killsToWin || foe.kills >= MATCH.killsToWin ? 'First to three kills.' : 'Ahead when the five minutes ran out.'),
+      h('h1.logo', {}, title), h('p.final', {}, score), h('p', {}, why),
       h('button.primary.big', { onclick: () => this.game.net.send('lobby') }, 'Back to the lobby'),
       h('p.hint', {}, 'Heading back in ', count)));
     this.root.append(this.overlay);
   }
+}
+
+const big = (n) => h('b', {}, String(n));
+
+function duelReport(outcome, me, foe) {
+  return {
+    title: { win: 'You win', lose: `${foe.name} wins`, draw: 'Nobody wins' }[outcome],
+    score: [big(me.kills), ' to ', big(foe.kills)],
+    why: outcome === 'draw' ? 'Time ran out with no one ahead.' : Math.max(me.kills, foe.kills) >= MATCH.killsToWin ? 'First to three kills.' : 'Ahead when the five minutes ran out.',
+  };
+}
+
+function battleReport(outcome, me, mate, { standing, germans, clock }) {
+  const time = `${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`;
+  return {
+    title: outcome === 'win' ? 'All clear' : 'They got you',
+    score: mate ? ['You ', big(me.kills), ` ${mate.name} `, big(mate.kills)] : [big(me.kills), ' down'],
+    why: outcome === 'win' ? `All ${germans} Germans taken out in ${time}.` : `${standing} of ${germans} Germans were still standing.`,
+  };
 }
 
 function read(key) {

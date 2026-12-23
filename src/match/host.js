@@ -4,8 +4,8 @@ import { DEFAULT_LOOKS, sanitizeLook } from '../shared/config.js';
 import { Room } from './room.js';
 
 export class Host {
-  constructor(world) {
-    this.room = new Room(world);
+  constructor() {
+    this.room = new Room();
     this.nextId = 1;
   }
 

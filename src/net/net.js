@@ -11,9 +11,8 @@ const TROUBLE = {
 };
 
 export class Net {
-  constructor(handlers, world) {
+  constructor(handlers) {
     this.handlers = handlers;
-    this.world = world;
     this.id = null;
     addEventListener('pagehide', () => this.close());
   }
@@ -45,7 +44,7 @@ export class Net {
   }
 
   async #host() {
-    const host = new Host(this.world);
+    const host = new Host();
     // Without internet nobody can join, but practising against the bot still works.
     const door = await openDoor((friend) => host.admit(friend)).catch(() => null);
     host.room.code = door?.code ?? null;

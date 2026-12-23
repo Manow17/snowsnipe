@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { BULLET } from '../shared/config.js';
 import { PALETTE } from '../palette.js';
-import { MeshKit, v3 } from '../character/mesh-kit.js';
+import { MeshKit, v3 } from '../engine/mesh-kit.js';
 
 const TRAIL = 15, FADE = 0.55;
 
@@ -11,7 +11,7 @@ const bulletGeometry = (() => {
   const kit = new MeshKit();
   const at = (z, r, color) => ({ at: v3(0, 0, z), rx: r, color });
   kit.loft([at(0.05, 0.016, '#b9772c'), at(0.0, 0.017, '#e0a63e'), at(-0.045, 0.012, '#f0c766'), at(-0.075, 0.002, '#f0c766')], { sides: 6, u: v3(1, 0, 0), v: v3(0, 1, 0) });
-  return kit.geometry(false);
+  return kit.geometry();
 })();
 
 // A thin square prism that tapers to nothing at the tail (z = 1).

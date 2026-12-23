@@ -8,6 +8,28 @@ export const MATCH = {
   resultScreen: 12,
 };
 
+// What you can play. Everyone starts with the forest duel.
+export const GAMES = {
+  forest: { map: 'forest', coop: false },
+  field: { map: 'battlefield', coop: false },
+  coop: { map: 'battlefield', coop: true },
+};
+
+// Two of you against the Germans. They are fewer when you go alone.
+export const COOP = {
+  countdown: 5,
+  soldiers: [9, 14],
+  bandages: 4,
+  health: 60,
+  // What your bullets do to them, and how much of a full wound theirs do to you.
+  damage: { head: 100, torso: 100, arm: 45, leg: 45 },
+  hurt: 0.6,
+  // Seconds until a fallen player crawls back in, as long as the other one still stands.
+  back: 20,
+  // With this few left they stop hiding and come for you.
+  lastFew: 3,
+};
+
 export const HEALTH = {
   max: 100,
   damage: { head: 100, torso: 45, arm: 45, leg: 45 },

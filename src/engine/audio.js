@@ -3,11 +3,15 @@
 const ONE_SHOTS = [
   'shot', 'shot_far', 'bolt', 'whiz1', 'whiz2', 'whiz3', 'step_snow1', 'step_snow2', 'step_snow3', 'step_snow4', 'step_snow5', 'step_snow6',
   'crawl1', 'crawl2', 'hit_flesh1', 'hit_flesh2', 'hit_snow1', 'hit_snow2', 'hit_wood1', 'hit_wood2', 'hit_rock1', 'grunt1', 'grunt2',
-  'death', 'bodyfall', 'bag_open', 'cloth_wrap', 'scope_in', 'rustle', 'ui_click', 'ui_hover', 'beep', 'go', 'hitmarker', 'headshot', 'win', 'lose',
+  'death', 'bodyfall', 'bag_open', 'cloth_wrap', 'scope_in', 'rustle', 'ui_click', 'beep', 'go', 'hitmarker', 'headshot', 'win', 'lose',
 ];
 const LOOPS = { wind: 'wind_loop', breath: 'breath_heavy', heart: 'heartbeat' };
 
+const SOFT = [['hit_snow1', 'hit_snow2'], { gain: 1.8, near: 4 }], HARD = [['hit_rock1'], { gain: 1.5, near: 5 }], WOOD = [['hit_wood1', 'hit_wood2'], { gain: 1.7, near: 5 }];
+const IMPACTS = { snow: SOFT, dirt: SOFT, sand: SOFT, rock: HARD, brick: HARD, metal: [['hit_rock1'], { gain: 1.4, near: 6, rate: 1.5 }] };
+
 const SPEED_OF_SOUND = 343;
+const EARSHOT = 20;
 
 export class Audio {
   constructor() {
@@ -73,7 +77,7 @@ export class Audio {
   play(name, { at, gain = 1, rate = 1, vary = 0.05, near = 3, rolloff = 1, travel = 0 } = {}) {
     if (!this.ctx || this.buffers.size === 0) return;
     if (Array.isArray(name)) {
-      const options = name.filter((n) => n !== this.last[name[0]]);
+      const options = name.length > 1 ? name.filter((n) => n !== this.last[name[0]]) : name;
       const chosen = options[Math.floor(Math.random() * options.length)];
       this.last[name[0]] = chosen;
       name = chosen;
@@ -96,8 +100,15 @@ export class Audio {
     src.start(this.ctx.currentTime + travel / SPEED_OF_SOUND);
   }
 
-  step(loud, at) {
-    if (loud < 0.1) this.play(['crawl1', 'crawl2'], { at, gain: loud * 1.6, near: 1.4, vary: 0.1 });
-    else this.play(['step_snow1', 'step_snow2', 'step_snow3', 'step_snow4', 'step_snow5', 'step_snow6'], { at, gain: loud * (at ? 1.5 : 0.42), near: 2.6, rolloff: 1.15, vary: 0.09 });
+  impact(kind, at) {
+    const [name, how] = IMPACTS[kind] ?? WOOD;
+    this.play(name, { at, ...how });
+  }
+
+  // Other people's steps are a hint that they are close, never a map: gone beyond EARSHOT metres.
+  step(loud, at, distance = 0) {
+    if (distance > EARSHOT * Math.min(1, loud)) return;
+    if (loud < 0.1) this.play(['crawl1', 'crawl2'], { at, gain: loud * (at ? 0.7 : 1.6), near: 1, rolloff: 2, vary: 0.1 });
+    else this.play(['step_snow1', 'step_snow2', 'step_snow3', 'step_snow4', 'step_snow5', 'step_snow6'], { at, gain: loud * (at ? 0.5 : 0.36), near: 1.3, rolloff: 1.9, vary: 0.09 });
   }
 }

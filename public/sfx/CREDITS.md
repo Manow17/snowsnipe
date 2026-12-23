@@ -38,7 +38,6 @@ Freesound files come from the HQ preview MP3s. Attribution is not required, but 
 | rustle.mp3 | Foley_Cloth_Movement_Jacket_96khz.wav | Nox_Sound | CC0 | https://freesound.org/people/Nox_Sound/sounds/555307/ |
 | wind_loop.mp3 | Wind strong JPN.wav | jpnien | CC0 | https://freesound.org/people/jpnien/sounds/97397/ |
 | ui_click.mp3 | Interface Sounds: select_002.ogg | Kenney (kenney.nl) | CC0 | https://opengameart.org/content/interface-sounds |
-| ui_hover.mp3 | Interface Sounds: click_003.ogg | Kenney (kenney.nl) | CC0 | https://opengameart.org/content/interface-sounds |
 | beep.mp3 | Interface Sounds: glass_001.ogg | Kenney (kenney.nl) | CC0 | https://opengameart.org/content/interface-sounds |
 | go.mp3 | Cinematic Hit With Horns.wav | DeVern | CC0 | https://freesound.org/people/DeVern/sounds/427803/ |
 | hitmarker.mp3 | 100 CC0 SFX #2: sfx100v2_metal_hit_02.ogg | rubberduck | CC0 | https://opengameart.org/content/100-cc0-sfx-2 |

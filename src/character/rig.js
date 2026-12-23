@@ -2,22 +2,59 @@
 // Avatars, ragdolls and the first-person arms are all built on this.
 
 import * as THREE from 'three';
+import { model } from '../engine/models.js';
+import { v3 } from '../engine/mesh-kit.js';
 import { PALETTE } from '../palette.js';
-import { buildBody, buildEye, EYES } from './body.js';
-import { buildCosmetics } from './cosmetics.js';
-import { MeshKit, v3 } from './mesh-kit.js';
-import { buildSkeleton } from './skeleton.js';
+import { dress } from './cosmetics.js';
+import { BONE_INDEX, REST, buildSkeleton } from './skeleton.js';
+import { makeWound, makeWrap } from './wounds.js';
 
-const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 });
-const ghost = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-const flat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide });
-const cloth = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-
-const cache = new Map();
-const bodyFor = (jacket) => {
-  if (!cache.has(jacket)) cache.set(jacket, buildBody(jacket));
-  return cache.get(jacket);
+// His eyes never agreed on a size, a height or a direction.
+const EYES = {
+  L: { at: v3(0.058, 1.632, 0.1), r: 0.05, stare: [-0.2, 0.34], droop: 0.12 },
+  R: { at: v3(-0.055, 1.617, 0.108), r: 0.0415, stare: [0.16, 0.12], droop: 0.42 },
 };
+
+const ghost = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+const wet = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32 });
+const skin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 });
+
+// The jacket is modelled in grey. uv.x says which jacket colour goes where: 1 = main, 0.5 = trim.
+const paints = new Map();
+function paintFor(jacket) {
+  if (paints.has(jacket)) return paints.get(jacket);
+  const [main, trim] = (PALETTE.jacket[jacket] ?? PALETTE.jacket.mustard).map((hex) => new THREE.Color(hex));
+  const paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 });
+  paint.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { jacketMain: { value: main }, jacketTrim: { value: trim } });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 jacketMain, jacketTrim;')
+      .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= uv.x > 0.75 ? jacketMain : uv.x > 0.25 ? jacketTrim : vec3(1.0);');
+  };
+  paint.customProgramCacheKey = () => 'jacket';
+  paints.set(jacket, paint);
+  return paint;
+}
+
+// Blender lists the bones in its own order; this puts the weights on ours.
+function skinned(name) {
+  const geometry = model(name), { joints } = geometry.userData;
+  if (joints) {
+    const { skinIndex } = geometry.attributes;
+    for (let i = 0; i < skinIndex.array.length; i++) skinIndex.array[i] = BONE_INDEX[joints[skinIndex.array[i]]];
+    delete geometry.userData.joints;
+  }
+  return geometry;
+}
+
+function makeEye({ at, r }) {
+  const eye = new THREE.Group();
+  const [ball, pupil, lid] = [['eye_ball', wet], ['eye_pupil', wet], ['eye_lid', skin]].map(([name, material]) => new THREE.Mesh(model(name), material));
+  eye.position.copy(at).sub(REST.head);
+  eye.scale.setScalar(r);
+  eye.add(ball, pupil, lid);
+  return { eye, pupil, lid };
+}
 
 export class Rig {
   constructor(look, parts = ['body', 'arms', 'head']) {
@@ -26,10 +63,13 @@ export class Rig {
     this.bones = bones;
     this.skeleton = skeleton;
     this.root.add(bones.hips);
+    // Follows the hips, so bodies nobody can see are never drawn.
+    this.bounds = new THREE.Sphere(bones.hips.position, 1.5);
     this.meshes = {};
+    this.ghosts = new Set();
     for (const part of parts) {
-      const mesh = new THREE.SkinnedMesh(new THREE.BufferGeometry(), material);
-      mesh.frustumCulled = false;
+      const mesh = new THREE.SkinnedMesh(new THREE.BufferGeometry(), skin);
+      mesh.boundingSphere = this.bounds;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.bind(skeleton, new THREE.Matrix4());
@@ -37,7 +77,7 @@ export class Rig {
       this.meshes[part] = mesh;
     }
     if (this.meshes.head) {
-      this.eyes = { L: buildEye(EYES.L), R: buildEye(EYES.R) };
+      this.eyes = { L: makeEye(EYES.L), R: makeEye(EYES.R) };
       bones.head.add(this.eyes.L.eye, this.eyes.R.eye);
     }
     this.extras = [];
@@ -51,20 +91,24 @@ export class Rig {
     const key = JSON.stringify(look);
     if (key === this.lookKey) return;
     this.lookKey = key;
-    const geo = bodyFor(look.jacket);
-    for (const [part, mesh] of Object.entries(this.meshes)) mesh.geometry = geo[part];
-    for (const m of this.extras) { m.removeFromParent(); m.geometry.dispose(); }
+    this.paint = paintFor(look.jacket);
+    for (const [part, mesh] of Object.entries(this.meshes)) {
+      mesh.geometry = skinned(part === 'head' ? 'head_mesh' : look.soldier ? `soldier_${part}` : part);
+      if (!this.ghosts.has(part)) mesh.material = this.paint;
+    }
+    this.extras.forEach((m) => m.removeFromParent());
     this.extras = [];
     if (!this.meshes.head) return;
-    const { head, chest } = buildCosmetics(look);
-    head.forEach((m) => this.bones.head.add(m));
-    chest.forEach((m) => this.bones.chest.add(m));
+    const { head, chest } = dress(look);
+    if (head.length) this.bones.head.add(...head);
+    if (chest.length) this.bones.chest.add(...chest);
     this.extras = [...head, ...chest];
   }
 
   // Shadow-only parts let you see your own full shadow without your head in your face.
   setGhost(part, on) {
-    this.meshes[part].material = on ? ghost : material;
+    this.ghosts[on ? 'add' : 'delete'](part);
+    this.meshes[part].material = on ? ghost : this.paint;
     if (part !== 'head') return;
     this.eyes.L.eye.visible = this.eyes.R.eye.visible = !on;
     this.extras.forEach((m) => { m.visible = !on; });
@@ -91,35 +135,11 @@ export class Rig {
 
   // ---------------------------------------------------------------- wounds
 
-  // A low-poly bullet hole with blood around it, stuck to the bone it hit.
-  addWound(boneName, p, n, scale = 1) {
-    const bone = this.bones[boneName];
-    if (!bone) return;
-    const seed = this.marks.length * 1.7 + p[0] * 40;
-    const kit = new MeshKit();
-    const blob = (r, z, sides, hex, wild) => {
-      const pts = Array.from({ length: sides }, (_, i) => {
-        const a = (i / sides) * Math.PI * 2;
-        const k = r * (1 + wild * Math.sin(i * 2.4 + seed) + wild * 0.6 * Math.cos(i * 4.1 + seed));
-        return v3(Math.cos(a) * k, Math.sin(a) * k, z);
-      });
-      const mid = v3(0, 0, z + 0.003);
-      pts.forEach((q, i) => kit.face([mid, q, pts[(i + 1) % sides]], hex, null));
-    };
-    blob(0.036, 0.001, 11, PALETTE.blood[1], 0.26);
-    blob(0.025, 0.003, 9, PALETTE.blood[0], 0.18);
-    blob(0.0125, 0.0055, 6, '#1a0406', 0.05);
-    for (const [x, len] of [[-0.012, 0.055], [0.009, 0.085], [0.02, 0.04]]) {
-      kit.box(v3(x, -0.02 - len / 2, 0.002), [0.0075, len, 0.005], PALETTE.blood[0], null, { bevel: 0.3 });
-      kit.add(new THREE.IcosahedronGeometry(0.0062, 0), PALETTE.blood[2], null, new THREE.Matrix4().setPosition(x, -0.02 - len, 0.003));
-    }
-    const mark = new THREE.Mesh(kit.geometry(false), flat);
-    const out = v3(...n).normalize();
-    mark.quaternion.setFromUnitVectors(v3(0, 0, 1), out);
-    mark.position.set(...p).addScaledVector(out, 0.004);
-    mark.scale.setScalar(scale);
+  addWound(boneName, p, n) {
+    if (!this.bones[boneName]) return;
+    const mark = makeWound(boneName, p, n, this.marks.length * 1.7 + p[0] * 40);
     mark.userData.bone = boneName;
-    bone.add(mark);
+    this.bones[boneName].add(mark);
     this.marks.push(mark);
   }
 
@@ -156,36 +176,4 @@ export class Rig {
     this.root.removeFromParent();
     this.skeleton.dispose();
   }
-}
-
-const WRAPS = {
-  upperArmL: { axis: 'x', range: [0.07, 0.19], r: 0.082 }, upperArmR: { axis: 'x', range: [-0.19, -0.07], r: 0.082 },
-  foreArmL: { axis: 'x', range: [0.06, 0.17], r: 0.071 }, foreArmR: { axis: 'x', range: [-0.17, -0.06], r: 0.071 },
-  handL: { axis: 'x', range: [0.045, 0.06], r: 0.05, squash: 0.62 }, handR: { axis: 'x', range: [-0.06, -0.045], r: 0.05, squash: 0.62 },
-  thighL: { axis: 'y', range: [-0.28, -0.1], r: 0.101 }, thighR: { axis: 'y', range: [-0.28, -0.1], r: 0.101 },
-  shinL: { axis: 'y', range: [-0.15, -0.04], r: 0.088 }, shinR: { axis: 'y', range: [-0.15, -0.04], r: 0.088 },
-  footL: { axis: 'y', range: [0.03, 0.05], r: 0.088 }, footR: { axis: 'y', range: [0.03, 0.05], r: 0.088 },
-  chest: { axis: 'y', range: [0, 0.08], r: 0.21, squash: 0.77 }, spine: { axis: 'y', range: [0, 0.1], r: 0.196, squash: 0.86 },
-  hips: { axis: 'y', range: [-0.02, 0.05], r: 0.186, squash: 0.82 },
-};
-
-// A cloth ring around a limb, centred on the wound at p (bone space).
-export function makeWrap(boneName, p) {
-  const limb = WRAPS[boneName];
-  if (!limb) return null;
-  const kit = new MeshKit();
-  const along = limb.axis === 'x' ? v3(1, 0, 0) : v3(0, 1, 0);
-  const u = limb.axis === 'x' ? v3(0, 0, 1) : v3(1, 0, 0);
-  const v = limb.axis === 'x' ? v3(0, 1, 0) : v3(0, 0, 1);
-  const w = 0.021, squash = limb.squash ?? 1;
-  for (let i = -1; i <= 1; i++) {
-    const tilt = (a) => along.clone().multiplyScalar(0.007 * Math.sin(a + i));
-    const ring = (d, k) => ({ at: along.clone().multiplyScalar(i * w * 1.6 + d), rx: limb.r * k, rz: limb.r * k * squash, lift: tilt });
-    kit.loft([ring(-w, 0.93), ring(-w * 0.75, 1.02), ring(w * 0.75, 1.03), ring(w, 0.94)], { sides: 10, u, v, color: i ? PALETTE.cloth : '#fbf6e9' });
-  }
-  kit.box(v.clone().multiplyScalar(limb.r * squash * 1.02), [0.026, 0.02, 0.026], '#fbf6e9', null, { bevel: 0.4 });
-  const mesh = new THREE.Mesh(kit.geometry(false), cloth);
-  mesh.position[limb.axis] = THREE.MathUtils.clamp(p[limb.axis === 'x' ? 0 : 1], ...limb.range);
-  mesh.castShadow = true;
-  return mesh;
 }
