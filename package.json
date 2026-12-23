@@ -1,0 +1,23 @@
+{
+  "name": "snowsnipe",
+  "version": "1.0.0",
+  "description": "Stylized 1v1 sniper duel in a snowy spruce forest",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "vite build && vite preview",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@fontsource-variable/gabarito": "^5.3.1",
+    "@fontsource/bagel-fat-one": "^5.3.1",
+    "peerjs": "^1.5.5",
+    "three": "^0.188.0",
+    "vite": "^8.4.5"
+  }
+}

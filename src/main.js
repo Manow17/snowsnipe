@@ -1,0 +1,21 @@
+import '@fontsource/bagel-fat-one/latin-400.css';
+import '@fontsource-variable/gabarito';
+import './ui/style.css';
+import { installFog } from './engine/materials.js';
+import { Game } from './game.js';
+
+// Must run before any material compiles.
+installFog();
+
+const game = new Game(document.querySelector('#view'), document.querySelector('#ui'));
+
+let last = performance.now();
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.05, Math.max(0.0001, (now - last) / 1000));
+  last = now;
+  game.frame(dt);
+}
+requestAnimationFrame(tick);
+
+if (import.meta.env.DEV) window.game = game;
